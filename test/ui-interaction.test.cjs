@@ -1,6 +1,6 @@
 // Headless DOM interaction test for the workspace-tree plugin.
-// Covers create category, assign workspace + tags + note, settings tag creation,
-// export JSON, merge import remapping, and invalid import feedback.
+// Covers create category, assign workspace + note, export JSON, merge import
+// remapping, invalid import feedback, archived filter and native context menus.
 const fs = require('fs')
 const path = require('path')
 const vm = require('vm')
@@ -39,6 +39,7 @@ const plugin = definition.factory(name => {
 })
 
 let registered = null
+const opened = []
 const fakeCtx = {
   effect(fn) { const dispose = fn(); return dispose },
   locale: { register() { return () => {} } },
@@ -49,7 +50,7 @@ const fakeCtx = {
   get(name) {
     if (name === 'uiWorkspace') {
       return {
-        openSession() {},
+        openSession(id) { opened.push(id) },
         startSession() {},
         async pickDirectory() { return null },
       }
@@ -68,11 +69,11 @@ const workspacesSnapshot = {
     { workspaceId: 'w2', title: 'Beta', path: 'D:\\work\\beta', sessionIds: ['s2'] },
     { workspaceId: 'w3', title: 'Gamma', path: 'D:\\work\\gamma', sessionIds: [] },
   ],
-  archivedSessionIds: [], pinnedSessionIds: [], phase: 'ready', state: 'ready',
+  archivedSessionIds: ['s2'], pinnedSessionIds: [], phase: 'ready', state: 'ready',
 }
 const sessionsSnapshot = {
   byId: {
-    s1: { id: 's1', title: 'Session One', origin: 'main', blank: false, retainedBy: { mainView: 1 } },
+    s1: { id: 's1', title: 'Session One', origin: 'main', blank: false, retainedBy: { mainView: 1 }, updatedAt: Date.now() },
     s2: { id: 's2', title: 'Session Two', origin: 'main', blank: false, createdAt: '2026-12-14T11:00:00Z' },
   },
   ids: ['s1', 's2'],
@@ -84,6 +85,11 @@ function makeProps() {
     expandSidebar() {},
     useWorkspaces: selector => selector(workspacesSnapshot),
     useSessions: selector => selector(sessionsSnapshot),
+    useContextMenu: () => ({
+      getTriggerProps(target) {
+        return target ? { 'data-menu-target': target.kind + ':' + (target.value.sessionId || target.value.workspaceId) } : {}
+      },
+    }),
     t: key => key,
   }
 }
@@ -124,6 +130,12 @@ function modal() { return document.querySelector('.wt-modal') }
   assert(modal() === null, 'no modal initially')
   assert(container.textContent.includes('Alpha') && container.textContent.includes('Beta'), 'workspaces render')
   assert(!container.querySelector('.wt-session'), 'workspaces start collapsed')
+  assert.strictEqual(container.querySelectorAll('.wt-workspace .wt-dot').length, 0, 'workspace rows have no color dot')
+  assert.strictEqual(container.querySelector('.wt-actions [aria-label="addCategory"] svg').querySelectorAll('path').length, 2, 'new category uses plus icon')
+  assert.strictEqual(container.querySelector('.wt-actions [aria-label="addWorkspace"] svg').querySelectorAll('path').length, 3, 'add workspace uses folder-plus icon')
+  assert(!container.querySelector('.wt-actions [aria-label="transfer"]'), 'header has no separate import/export button')
+  assert(container.querySelector('.wt-actions [aria-label="settings"]'), 'header keeps settings')
+  assert(container.querySelector('.wt-actions [aria-label="reorderCategories"]'), 'header has category reorder button')
 
   // 1. Create a category.
   await click(container.querySelector('[aria-label="addCategory"]'), 'new category button')
@@ -135,41 +147,67 @@ function modal() { return document.querySelector('.wt-modal') }
   assert.strictEqual(s.categories.length, 1)
   assert.strictEqual(s.categories[0].name, 'Work Projects')
   assert(container.textContent.includes('Work Projects'), 'category rendered')
+  assert(container.querySelector('.wt-category .wt-dot'), 'category row keeps its color dot')
   const categoryId = s.categories[0].id
 
-  // 2. Assign the first workspace to the category, give it a tag, color and note.
+  // 1b. Create a second category and reorder categories with the up/down modal.
+  await click(container.querySelector('[aria-label="addCategory"]'), 'new second category button')
+  await setValue(modal().querySelector('input.wt-input'), 'Personal')
+  await click(modal().querySelector('.wt-modal-foot .wt-btn-primary'), 'save second category')
+  const topCategoryNames = () => Array.from(container.querySelectorAll('.wt-cat:not(.wt-cat-uncategorized) > .wt-row .wt-name'))
+    .map(node => node.textContent.trim())
+  assert.deepStrictEqual(topCategoryNames(), ['Work Projects', 'Personal'], 'categories render in order')
+  await click(container.querySelector('[aria-label="reorderCategories"]'), 'open category reorder')
+  assert(modal(), 'category order modal opens')
+  let orderNames = Array.from(modal().querySelectorAll('.wt-order-row .wt-order-name')).map(node => node.textContent.trim())
+  assert.deepStrictEqual(orderNames, ['Work Projects', 'Personal'], 'order modal lists categories')
+  await click(modal().querySelector('.wt-order-row [aria-label="moveDown"]'), 'move first category down')
+  s = state()
+  assert(s.categories.find(c => c.name === 'Personal').order < s.categories.find(c => c.name === 'Work Projects').order, 'category order persisted after move')
+  orderNames = Array.from(modal().querySelectorAll('.wt-order-row .wt-order-name')).map(node => node.textContent.trim())
+  assert.deepStrictEqual(orderNames, ['Personal', 'Work Projects'], 'order modal reflects new order')
+  assert.deepStrictEqual(topCategoryNames(), ['Personal', 'Work Projects'], 'tree reflects new category order')
+  await click(modal().querySelector('.wt-modal-foot .wt-btn'), 'close order modal')
+  assert(modal() === null, 'order modal closes')
+
+  // 2. Assign the first workspace to the category and give it a note.
   const editButtons = Array.from(container.querySelectorAll('[aria-label="editWorkspace"]'))
   assert(editButtons.length === 3, 'three workspace edit actions available')
   await click(editButtons[0], 'edit workspace')
   assert(modal(), 'workspace modal opens')
   const categorySelect = modal().querySelector('select.wt-select')
   await setValue(categorySelect, categoryId, 'HTMLSelectElement')
-  const swatch = modal().querySelector('.wt-swatch[aria-label="#f97316"]')
-  await click(swatch, 'orange color swatch')
-  const tagInput = modal().querySelector('.wt-tag-add input.wt-input')
-  await setValue(tagInput, 'urgent')
-  await click(modal().querySelector('.wt-tag-add .wt-btn'), 'add tag')
+  assert(!modal().querySelector('.wt-swatch'), 'workspace modal has no color picker')
+  assert(!modal().querySelector('.wt-color-input'), 'workspace modal has no custom color input')
   const noteInput = modal().querySelector('input[placeholder="notePlaceholder"]')
   await setValue(noteInput, 'main app')
   await click(modal().querySelector('.wt-modal-foot .wt-btn-primary'), 'save workspace')
   assert(modal() === null, 'workspace modal closes after save')
   s = state()
   assert.strictEqual(s.workspaces.w1.categoryId, categoryId)
-  assert.deepStrictEqual(s.workspaces.w1.tags, ['urgent'])
-  assert.strictEqual(s.workspaces.w1.color, '#f97316')
+  assert.strictEqual(s.workspaces.w1.color, undefined, 'workspace color removed; color follows category')
   assert.strictEqual(s.workspaces.w1.note, 'main app')
-  assert(s.tags.urgent && s.tags.urgent.color, 'new tag auto-registered')
-  assert(container.textContent.includes('urgent'), 'tag chip rendered')
+  assert.strictEqual(s.tags, undefined, 'tag registry removed from state')
+  assert.strictEqual(s.workspaces.w1.tags, undefined, 'workspace tag field removed')
 
-  // 3. Settings: add a standalone tag.
+  // 3. Settings modal no longer exposes tag management.
   await click(container.querySelector('[aria-label="settings"]'), 'settings button')
   assert(modal(), 'settings modal opens')
-  const newTagInput = modal().querySelector('.wt-tag-add input.wt-input')
-  await setValue(newTagInput, 'custom')
-  await click(byText('.wt-modal .wt-btn', 'addTag'), 'add settings tag')
-  s = state()
-  assert(s.tags.custom && s.tags.custom.color, 'settings tag created')
-  assert(modal().textContent.includes('custom'), 'settings tag listed')
+  assert(!modal().querySelector('.wt-tag-list'), 'settings tag manager removed')
+  assert(!modal().textContent.includes('tagManager'), 'settings has no tag section')
+  const colorStyleSelect = modal().querySelector('select[aria-label="categoryColorStyle"]')
+  assert(colorStyleSelect && colorStyleSelect.value === 'dot', 'settings offers category color style selector')
+  await setValue(colorStyleSelect, 'text', 'HTMLSelectElement')
+  assert(container.querySelector('.wt-cat .wt-cat-text'), 'category text color style rendered')
+  assert.strictEqual(container.querySelectorAll('.wt-cat .wt-dot').length, 0, 'text color style hides dot')
+  assert.strictEqual(state().prefs.categoryColorStyle, 'text', 'text color style persisted')
+  await setValue(colorStyleSelect, 'fill', 'HTMLSelectElement')
+  assert(container.querySelector('.wt-cat .wt-cat-fill'), 'category filled background style rendered')
+  assert.strictEqual(container.querySelectorAll('.wt-cat .wt-dot').length, 0, 'filled style hides dot')
+  assert.strictEqual(state().prefs.categoryColorStyle, 'fill', 'filled style persisted')
+  await setValue(colorStyleSelect, 'dot', 'HTMLSelectElement')
+  assert(container.querySelector('.wt-cat .wt-dot'), 'dot style restored')
+  assert.strictEqual(state().prefs.categoryColorStyle, 'dot', 'dot style persisted')
 
   // 4. Export tab shows valid JSON with required sections.
   await click(byText('.wt-modal .wt-btn', 'transfer'), 'open transfer from settings')
@@ -177,8 +215,9 @@ function modal() { return document.querySelector('.wt-modal') }
   const exportText = modal().querySelector('textarea[readonly]').value
   const exported = JSON.parse(exportText)
   assert.strictEqual(exported.app, 'dsh-workspace-tree')
-  assert.strictEqual(exported.categories.length, 1)
+  assert.strictEqual(exported.categories.length, 2)
   assert.strictEqual(exported.workspaces.w1.note, 'main app')
+  assert.strictEqual(exported.workspaces.w1.color, undefined, 'export has no workspace color')
   assert.strictEqual(exported.workspacePaths.w1, 'D:\\work\\alpha')
 
   // 5. Invalid import shows an error and leaves state unchanged.
@@ -187,13 +226,12 @@ function modal() { return document.querySelector('.wt-modal') }
   await click(byText('.wt-modal .wt-btn', 'importBtn'), 'import button')
   assert(modal(), 'modal stays open on invalid import')
   assert(modal().querySelector('.wt-error').textContent.includes('invalidJSON'), 'invalid import error shown')
-  assert.strictEqual(state().categories.length, 1, 'state unchanged after invalid import')
+  assert.strictEqual(state().categories.length, 2, 'state unchanged after invalid import')
 
-  // 6. Merge import maps config to a live workspace by path and adds a category/tag.
+  // 6. Merge import maps config to a live workspace by path and adds a category.
   const payload = {
     app: 'dsh-workspace-tree', version: 1,
     categories: [{ id: 'ci', name: 'Imported', parentId: null, color: '#3b82f6', collapsed: false, order: 99 }],
-    tags: { imported: { color: '#22c55e' } },
     workspaces: { 'old-w2-id': { categoryId: 'ci', tags: ['imported'], color: '#8b5cf6', note: 'from file', collapsed: true, showAll: false } },
     workspacePaths: { 'old-w2-id': 'D:\\work\\beta' },
     prefs: { uncategorizedCollapsed: false },
@@ -204,21 +242,53 @@ function modal() { return document.querySelector('.wt-modal') }
   s = state()
   assert(s.categories.some(c => c.id === 'ci' && c.name === 'Imported'), 'imported category added')
   assert.strictEqual(s.workspaces.w2.categoryId, 'ci', 'path remap bound imported config to w2')
-  assert.deepStrictEqual(s.workspaces.w2.tags, ['imported'], 'imported tags applied')
   assert.strictEqual(s.workspaces.w2.note, 'from file', 'imported note applied')
-  assert(s.tags.imported, 'imported tag present')
+  assert.strictEqual(s.workspaces.w2.color, undefined, 'legacy workspace color ignored on import')
+  assert.strictEqual(s.workspaces.w2.tags, undefined, 'legacy workspace tags ignored on import')
+  assert.strictEqual(s.tags, undefined, 'legacy tag registry ignored on import')
   assert.strictEqual(s.workspaces.w1.categoryId, categoryId, 'existing config preserved in merge mode')
 
   // 7. Escape closes a modal.
-  await click(container.querySelector('[aria-label="transfer"]'), 'open transfer')
+  await click(container.querySelector('[aria-label="settings"]'), 'open settings for escape test')
+  await click(byText('.wt-modal .wt-btn', 'transfer'), 'open transfer from settings')
   assert(modal(), 'transfer modal open before escape')
   await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
   await flush()
   assert(modal() === null, 'escape closes modal')
 
+  // 8. Native context-menu targets, archived filter and archived-row guard.
+  assert(container.querySelector('.wt-workspace[data-menu-target="workspace:w1"]'), 'workspace row has native menu trigger')
+  const workspaceRow = name => Array.from(container.querySelectorAll('.wt-workspace'))
+    .find(node => node.querySelector('.wt-name').textContent.trim() === name)
+  await click(workspaceRow('Alpha'), 'expand Alpha')
+  await click(workspaceRow('Beta'), 'expand Beta')
+  assert(container.querySelector('.wt-session[data-menu-target="session:s1"]'), 'session row has native menu trigger')
+  const s1Time = container.querySelector('.wt-session[data-menu-target="session:s1"] .wt-session-time')
+  assert(s1Time && s1Time.textContent.trim() === 'timeNow', 'session row shows relative update time')
+  assert(!container.textContent.includes('Session Two'), 'archived session hidden by default')
+
+  await click(container.querySelector('[aria-label="archiveFilter"]'), 'open archive filter')
+  assert(byText('.wt-menu-item', 'showArchived'), 'archive filter menu opens')
+  await click(byText('.wt-menu-item', 'showArchived'), 'show archived')
+  const archivedRow = Array.from(container.querySelectorAll('.wt-session')).find(node => node.textContent.includes('Session Two'))
+  assert(archivedRow && archivedRow.classList.contains('wt-session-archived'), 'archived session shown and marked')
+  assert(archivedRow.querySelector('.wt-session-time'), 'archived session row shows relative update time')
+  assert.strictEqual(state().prefs.archivedFilter, 'show', 'archive filter persisted')
+  const openCount = opened.length
+  await click(archivedRow, 'click archived session')
+  assert.strictEqual(opened.length, openCount, 'archived session cannot open directly')
+  assert(container.querySelector('.wt-toast').textContent.includes('archivedNotOpenable'), 'archived open guard notifies')
+
+  await click(container.querySelector('[aria-label="archiveFilter"]'), 'open archive filter again')
+  await click(byText('.wt-menu-item', 'onlyArchived'), 'show archived only')
+  const visibleSessions = Array.from(container.querySelectorAll('.wt-session'))
+  assert(visibleSessions.length === 1 && visibleSessions[0].textContent.includes('Session Two'), 'archived-only view hides active sessions')
+  assert(!container.textContent.includes('Alpha') && container.textContent.includes('Beta'), 'archived-only view hides empty workspaces')
+
   console.log('UI interaction test OK')
   await act(async () => { root.unmount() })
 })().catch(error => {
   console.error('UI interaction test FAILED:', error && error.stack || error)
+  try { root.unmount() } catch (cleanupError) { /* ignore */ }
   process.exitCode = 1
 })

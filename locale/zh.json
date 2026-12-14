@@ -1,4 +1,6 @@
 {
-  "title": "工作区树",
-  "description": "用可嵌套的虚拟分类、标签和颜色整理 DSH 侧边栏中的工作区，支持 JSON 导入与导出。"
+  "meta": {
+    "title": "TreeWorks 树工坊",
+    "description": "用可嵌套分类、颜色样式和归档筛选整理 DSH 侧边栏工作区，支持 JSON 导入导出。"
+  }
 }

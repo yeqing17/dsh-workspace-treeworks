@@ -1,4 +1,6 @@
 {
-  "title": "Workspace Tree",
-  "description": "Organize DSH sidebar workspaces with nested virtual categories, tags and colors, with JSON import and export."
+  "meta": {
+    "title": "TreeWorks",
+    "description": "Organize DSH sidebar workspaces with nested categories, color styles, and archived-session filtering, with JSON import and export."
+  }
 }
