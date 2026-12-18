@@ -40,6 +40,9 @@ const plugin = definition.factory(name => {
 
 let registered = null
 const opened = []
+const started = []
+let nextPickedPath = null
+let nextWorkspaceSeq = 4
 const fakeCtx = {
   effect(fn) { const dispose = fn(); return dispose },
   locale: { register() { return () => {} } },
@@ -51,11 +54,25 @@ const fakeCtx = {
     if (name === 'uiWorkspace') {
       return {
         openSession(id) { opened.push(id) },
-        startSession() {},
-        async pickDirectory() { return null },
+        startSession(id, options) { started.push({ id, options }) },
+        async pickDirectory() { return nextPickedPath },
       }
     }
-    if (name === 'workspaces') return { async create() {} }
+    if (name === 'workspaces') {
+      return {
+        async create({ path: workspacePath }) {
+          const workspaceId = 'w' + nextWorkspaceSeq++
+          const workspace = {
+            workspaceId,
+            title: workspacePath.split(/[\\/]/).filter(Boolean).pop() || 'Untitled',
+            path: workspacePath,
+            sessionIds: [],
+          }
+          workspacesSnapshot.items.push(workspace)
+          return workspace
+        },
+      }
+    }
     return undefined
   },
 }
@@ -96,7 +113,11 @@ function makeProps() {
 
 const container = document.getElementById('root')
 const root = createRoot(container)
-const flush = async () => { await act(async () => { await Promise.resolve() }) }
+const flush = async () => {
+  for (let index = 0; index < 3; index++) {
+    await act(async () => { await Promise.resolve() })
+  }
+}
 async function render() {
   await act(async () => { root.render(React.createElement(registered.component, makeProps())) })
   await flush()
@@ -123,6 +144,37 @@ async function setValue(node, value, tagName) {
 }
 function state() { return JSON.parse(window.localStorage.getItem(STORAGE_KEY)) }
 function modal() { return document.querySelector('.wt-modal') }
+function dragEvent(type, dataTransfer, clientY, relatedTarget) {
+  const event = new Event(type, { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'dataTransfer', { configurable: true, value: dataTransfer })
+  Object.defineProperty(event, 'clientY', { configurable: true, value: clientY || 0 })
+  Object.defineProperty(event, 'relatedTarget', { configurable: true, value: relatedTarget || null })
+  return event
+}
+function mockRowRect(node, top, height) {
+  Object.defineProperty(node, 'getBoundingClientRect', {
+    configurable: true,
+    value: () => ({ top, height, bottom: top + height, left: 0, right: 240, width: 240, x: 0, y: top, toJSON() {} }),
+  })
+}
+async function dragRow(source, target, position, onOver) {
+  assert(source && target, 'missing drag source or target')
+  const dataTransfer = { effectAllowed: '', dropEffect: '', setData() {} }
+  mockRowRect(source, 0, 30)
+  mockRowRect(target, 0, 30)
+  await act(async () => { source.dispatchEvent(dragEvent('dragstart', dataTransfer)) })
+  await flush()
+  const y = position === 'before' ? 2 : position === 'after' ? 28 : 15
+  let over
+  await act(async () => { over = dragEvent('dragover', dataTransfer, y); target.dispatchEvent(over) })
+  await flush()
+  assert.strictEqual(over.defaultPrevented, true, 'drag over is accepted')
+  if (onOver) onOver()
+  await act(async () => { target.dispatchEvent(dragEvent('drop', dataTransfer, y)) })
+  await flush()
+  await act(async () => { source.dispatchEvent(dragEvent('dragend', dataTransfer)) })
+  await flush()
+}
 
 ;(async () => {
   window.localStorage.clear()
@@ -154,7 +206,7 @@ function modal() { return document.querySelector('.wt-modal') }
   await click(container.querySelector('[aria-label="addCategory"]'), 'new second category button')
   await setValue(modal().querySelector('input.wt-input'), 'Personal')
   await click(modal().querySelector('.wt-modal-foot .wt-btn-primary'), 'save second category')
-  const topCategoryNames = () => Array.from(container.querySelectorAll('.wt-cat:not(.wt-cat-uncategorized) > .wt-row .wt-name'))
+  const topCategoryNames = () => Array.from(container.querySelectorAll('.wt-body > .wt-cat:not(.wt-cat-uncategorized) > .wt-row .wt-name'))
     .map(node => node.textContent.trim())
   assert.deepStrictEqual(topCategoryNames(), ['Work Projects', 'Personal'], 'categories render in order')
   await click(container.querySelector('[aria-label="reorderCategories"]'), 'open category reorder')
@@ -284,6 +336,99 @@ function modal() { return document.querySelector('.wt-modal') }
   const visibleSessions = Array.from(container.querySelectorAll('.wt-session'))
   assert(visibleSessions.length === 1 && visibleSessions[0].textContent.includes('Session Two'), 'archived-only view hides active sessions')
   assert(!container.textContent.includes('Alpha') && container.textContent.includes('Beta'), 'archived-only view hides empty workspaces')
+
+  // 9. Per-category add button directly assigns the picked workspace; header add
+  // opens the workspace config modal so category and note can be set right away.
+  await click(container.querySelector('[aria-label="archiveFilter"]'), 'open archive filter before add tests')
+  await click(byText('.wt-menu-item', 'hideArchived'), 'restore default archive filter')
+  nextPickedPath = 'D:\\work\\delta'
+  const workCatNode = Array.from(container.querySelectorAll('.wt-cat:not(.wt-cat-uncategorized)'))
+    .find(node => node.querySelector('.wt-name').textContent.trim() === 'Work Projects')
+  assert(workCatNode, 'work category node found')
+  await click(workCatNode.querySelector('.wt-row [aria-label="addWorkspaceToCategory"]'), 'add workspace from category')
+  s = state()
+  const delta = workspacesSnapshot.items.find(workspace => workspace.path === 'D:\\work\\delta')
+  assert(delta, 'category add created a workspace')
+  assert.strictEqual(s.workspaces[delta.workspaceId].categoryId, categoryId, 'category add assigns workspace directly')
+  const deltaRow = Array.from(container.querySelectorAll('.wt-workspace'))
+    .find(node => node.querySelector('.wt-name').textContent.trim() === 'delta')
+  assert(deltaRow, 'directly added workspace rendered in the category')
+  assert.deepStrictEqual(started.at(-1), { id: delta.workspaceId, options: { clearPreviousDraft: false } }, 'category add navigates to the new workspace')
+
+  nextPickedPath = 'D:\\work\\epsilon'
+  await click(container.querySelector('.wt-actions [aria-label="addWorkspace"]'), 'add workspace from header')
+  assert(modal(), 'workspace config modal opens after picking a folder')
+  const epsilon = workspacesSnapshot.items.find(workspace => workspace.path === 'D:\\work\\epsilon')
+  assert(epsilon, 'header add created a workspace')
+  assert.deepStrictEqual(started.at(-1), { id: epsilon.workspaceId, options: { clearPreviousDraft: false } }, 'header add navigates to the new workspace')
+  assert(modal().textContent.includes('newWorkspace'), 'new workspace modal has its own title')
+  assert(modal().querySelector('.wt-ws-summary-path').textContent.includes('epsilon'), 'new workspace modal shows its path')
+  const personal = state().categories.find(category => category.name === 'Personal')
+  await setValue(modal().querySelector('select.wt-select'), personal.id, 'HTMLSelectElement')
+  await setValue(modal().querySelector('input[placeholder="notePlaceholder"]'), 'new note')
+  await click(modal().querySelector('.wt-modal-foot .wt-btn-primary'), 'save new workspace config')
+  assert(modal() === null, 'new workspace config modal closes')
+  s = state()
+  assert.strictEqual(s.workspaces[epsilon.workspaceId].categoryId, personal.id, 'new workspace category set during add')
+  assert.strictEqual(s.workspaces[epsilon.workspaceId].note, 'new note', 'new workspace note set during add')
+  const epsilonRow = Array.from(container.querySelectorAll('.wt-workspace'))
+    .find(node => node.querySelector('.wt-name').textContent.trim() === 'epsilon')
+  assert(epsilonRow, 'configured new workspace rendered')
+
+  // 10. Drag and drop: workspaces reorder inside a category, move across
+  // categories, and move into a category header; categories reorder
+  // before/after/inside and reject drops into their own descendants.
+  const categoryRow = name => Array.from(container.querySelectorAll('.wt-row.wt-category'))
+    .find(node => node.querySelector('.wt-name') && node.querySelector('.wt-name').textContent.trim() === name)
+  const categoryWorkNames = categoryId => Array.from(container.querySelectorAll(
+    `.wt-cat[data-category-id="${categoryId}"] > .wt-cat-body > .wt-ws-group > .wt-workspace .wt-name`
+  )).map(node => node.textContent.trim())
+  s = state()
+  assert.strictEqual(s.workspaces.w1.order, 0, 'category assignment seeds workspace order')
+  assert.deepStrictEqual(categoryWorkNames(categoryId), ['Alpha', 'delta'], 'initial workspace order inside category')
+  const alphaRow = workspaceRow('Alpha')
+  const deltaWorkspaceRow = workspaceRow('delta')
+  await dragRow(deltaWorkspaceRow, alphaRow, 'before', () => {
+    assert(alphaRow.classList.contains('wt-drop-before'), 'workspace before-drop indicator shown')
+  })
+  s = state()
+  assert.strictEqual(s.workspaces[delta.workspaceId].order, 0, 'dragged workspace persisted at first position')
+  assert.strictEqual(s.workspaces.w1.order, 1, 'target workspace shifted down')
+  assert.deepStrictEqual(categoryWorkNames(categoryId), ['delta', 'Alpha'], 'workspace order updated in tree')
+
+  const betaRow = workspaceRow('Beta')
+  await dragRow(betaRow, workspaceRow('delta'), 'before')
+  s = state()
+  assert.strictEqual(s.workspaces.w2.categoryId, categoryId, 'cross-category workspace drag moved workspace')
+  assert.strictEqual(s.workspaces.w2.order, 0, 'cross-category drop inserted before target')
+  assert.deepStrictEqual(categoryWorkNames(categoryId), ['Beta', 'delta', 'Alpha'], 'cross-category workspace order updated')
+
+  const gammaRow = workspaceRow('Gamma')
+  const workRow = categoryRow('Work Projects')
+  await dragRow(gammaRow, workRow, 'inside', () => {
+    assert(workRow.classList.contains('wt-drop-active'), 'category header highlights for workspace drop')
+  })
+  s = state()
+  assert.strictEqual(s.workspaces.w3.categoryId, categoryId, 'dropping workspace on category header moves it there')
+  assert.deepStrictEqual(categoryWorkNames(categoryId), ['Beta', 'delta', 'Alpha', 'Gamma'], 'workspace appended to category end')
+
+  await dragRow(categoryRow('Imported'), categoryRow('Work Projects'), 'before', () => {
+    assert(categoryRow('Work Projects').classList.contains('wt-drop-before'), 'category before-drop indicator shown')
+  })
+  assert.deepStrictEqual(topCategoryNames(), ['Personal', 'Imported', 'Work Projects'], 'category dragged before target')
+  await dragRow(categoryRow('Personal'), categoryRow('Work Projects'), 'after', () => {
+    assert(categoryRow('Work Projects').classList.contains('wt-drop-after'), 'category after-drop indicator shown')
+  })
+  assert.deepStrictEqual(topCategoryNames(), ['Imported', 'Work Projects', 'Personal'], 'category dragged after target')
+  await dragRow(categoryRow('Personal'), categoryRow('Work Projects'), 'inside')
+  s = state()
+  const personalCategory = s.categories.find(category => category.name === 'Personal')
+  const workCategory = s.categories.find(category => category.name === 'Work Projects')
+  assert.strictEqual(personalCategory.parentId, workCategory.id, 'category dragged inside becomes child')
+  assert.deepStrictEqual(topCategoryNames(), ['Imported', 'Work Projects'], 'nested category leaves root level')
+  const beforeInvalidDrop = JSON.stringify(state())
+  await dragRow(categoryRow('Work Projects'), categoryRow('Personal'), 'inside')
+  assert.strictEqual(JSON.stringify(state()), beforeInvalidDrop, 'category cannot be dropped into its own descendant')
 
   console.log('UI interaction test OK')
   await act(async () => { root.unmount() })

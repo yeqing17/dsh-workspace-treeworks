@@ -24,8 +24,10 @@ window.__ModuleLoader__.load({
       addFirstCategory: '新建分类', addFirstWorkspace: '添加工作区',
       newCategory: '新建分类', editCategory: '编辑分类', name: '名称', color: '颜色', parent: '父分类',
       rootOption: '顶层', auto: '自动', save: '保存', cancel: '取消', delete: '删除', deleteConfirm: '确认删除？',
+      addWorkspaceToCategory: '添加工作区到此分类',
       addSubcategory: '添加子分类', edit: '编辑', newWorkspace: '工作区配置', editWorkspace: '配置工作区',
-      reorderCategories: '调整分类顺序', reorderHint: '用上下箭头调整同级分类的先后顺序，不同层级的分类独立排序。',
+      reorderCategories: '调整分类顺序', reorderHint: '在主树中拖拽分类或用上下箭头调整顺序；拖到分类中间可移入其下级。工作区也可以拖拽排序或跨分类移动。',
+      orderChanged: '顺序已调整',
       moveUp: '上移', moveDown: '下移', noCategories: '还没有分类，先新建一个分类。',
       category: '所属分类', note: '备注', notePlaceholder: '可选，用于搜索提示', settingsTitle: '工作区树设置',
       categoryColorStyle: '分类颜色样式', colorStyleDot: '圆点', colorStyleText: '文字颜色',
@@ -64,8 +66,10 @@ window.__ModuleLoader__.load({
       addFirstCategory: 'New category', addFirstWorkspace: 'Add workspace',
       newCategory: 'New category', editCategory: 'Edit category', name: 'Name', color: 'Color', parent: 'Parent category',
       rootOption: 'Top level', auto: 'Auto', save: 'Save', cancel: 'Cancel', delete: 'Delete', deleteConfirm: 'Confirm delete?',
+      addWorkspaceToCategory: 'Add workspace to this category',
       addSubcategory: 'Add subcategory', edit: 'Edit', newWorkspace: 'Workspace settings', editWorkspace: 'Configure workspace',
-      reorderCategories: 'Reorder categories', reorderHint: 'Use the arrows to reorder categories within the same level. Each level is ordered independently.',
+      reorderCategories: 'Reorder categories', reorderHint: 'Drag categories in the tree or use the arrows. Drop a category on another to nest it. Workspaces can also be dragged to reorder or move between categories.',
+      orderChanged: 'Order updated',
       moveUp: 'Move up', moveDown: 'Move down', noCategories: 'No categories yet. Create one first.',
       category: 'Category', note: 'Note', notePlaceholder: 'Optional, used for search', settingsTitle: 'Workspace Tree settings',
       categoryColorStyle: 'Category color style', colorStyleDot: 'Color dot',
@@ -139,7 +143,7 @@ window.__ModuleLoader__.load({
     }
 
     function defaultWorkspaceConfig() {
-      return { categoryId: null, note: '', collapsed: true, showAll: false }
+      return { categoryId: null, note: '', collapsed: true, showAll: false, order: null }
     }
 
     function defaultState() {
@@ -215,6 +219,7 @@ window.__ModuleLoader__.load({
             note: typeof value.note === 'string' ? value.note : '',
             collapsed: value.collapsed !== false,
             showAll: value.showAll === true,
+            order: Number.isFinite(value.order) ? value.order : null,
           }
         }
       }
@@ -291,6 +296,121 @@ window.__ModuleLoader__.load({
       return categories.map(category => (
         orderById.has(category.id) ? { ...category, order: orderById.get(category.id) } : category
       ))
+    }
+
+    function compareCategories(a, b) {
+      return (a.order - b.order) || a.name.localeCompare(b.name)
+    }
+
+    function placeCategory(categories, categoryId, parentId, index) {
+      const dragged = categories.find(category => category.id === categoryId)
+      if (!dragged) return categories
+      const oldParent = dragged.parentId || null
+      const newParent = parentId || null
+      if (newParent && subtreeIds(categories, dragged.id).has(newParent)) return categories
+      const siblings = categories
+        .filter(category => category.id !== categoryId && (category.parentId || null) === newParent)
+        .sort(compareCategories)
+      const at = Math.max(0, Math.min(siblings.length, index))
+      const moved = { ...dragged, parentId: newParent }
+      const reordered = [...siblings.slice(0, at), moved, ...siblings.slice(at)]
+      const orderById = new Map(reordered.map((category, position) => [category.id, position]))
+      if (oldParent !== newParent) {
+        const oldSiblings = categories
+          .filter(category => category.id !== categoryId && (category.parentId || null) === oldParent)
+          .sort(compareCategories)
+        oldSiblings.forEach((category, position) => orderById.set(category.id, position))
+      }
+      return categories.map(category => {
+        if (category.id === categoryId) return { ...category, parentId: newParent, order: orderById.get(category.id) }
+        return orderById.has(category.id) ? { ...category, order: orderById.get(category.id) } : category
+      })
+    }
+
+    function moveCategoryRelative(categories, categoryId, targetId, position) {
+      if (!categoryId || !targetId || categoryId === targetId) return categories
+      const dragged = categories.find(category => category.id === categoryId)
+      const target = categories.find(category => category.id === targetId)
+      if (!dragged || !target) return categories
+      if (subtreeIds(categories, categoryId).has(targetId)) return categories
+      if (position === 'inside') {
+        const children = categories
+          .filter(category => category.id !== categoryId && (category.parentId || null) === targetId)
+          .sort(compareCategories)
+        return placeCategory(categories, categoryId, targetId, children.length)
+      }
+      const parentId = target.parentId || null
+      const siblings = categories
+        .filter(category => category.id !== categoryId && (category.parentId || null) === parentId)
+        .sort(compareCategories)
+      let index = siblings.findIndex(category => category.id === targetId)
+      if (index < 0) return categories
+      if (position === 'after') index += 1
+      return placeCategory(categories, categoryId, parentId, index)
+    }
+
+    function moveCategoryToRootEnd(categories, categoryId) {
+      const roots = categories
+        .filter(category => category.id !== categoryId && (category.parentId || null) === null)
+        .sort(compareCategories)
+      return placeCategory(categories, categoryId, null, roots.length)
+    }
+
+    function workspaceConfigOf(state, workspaceId) {
+      return { ...defaultWorkspaceConfig(), ...(state.workspaces[workspaceId] || {}) }
+    }
+
+    function workspaceCategoryId(state, workspaceId) {
+      const cfg = workspaceConfigOf(state, workspaceId)
+      return cfg.categoryId && state.categories.some(category => category.id === cfg.categoryId) ? cfg.categoryId : null
+    }
+
+    function sortedWorkspaceIds(state, workspaces, categoryId, excludeId) {
+      const nativeIndex = new Map(workspaces.map((workspace, index) => [workspace.workspaceId, index]))
+      const ids = workspaces.map(workspace => workspace.workspaceId).filter(workspaceId => (
+        workspaceId !== excludeId && workspaceCategoryId(state, workspaceId) === categoryId
+      ))
+      ids.sort((a, b) => {
+        const oa = workspaceConfigOf(state, a).order
+        const ob = workspaceConfigOf(state, b).order
+        const hasA = Number.isFinite(oa)
+        const hasB = Number.isFinite(ob)
+        if (hasA && hasB) return (oa - ob) || (nativeIndex.get(a) - nativeIndex.get(b))
+        if (hasA) return -1
+        if (hasB) return 1
+        return nativeIndex.get(a) - nativeIndex.get(b)
+      })
+      return ids
+    }
+
+    function moveWorkspaceOrder(state, workspaces, draggedId, targetCategoryId, targetWorkspaceId, position) {
+      if (!draggedId || !workspaces.some(workspace => workspace.workspaceId === draggedId)) return state
+      const targetCategory = targetCategoryId && state.categories.some(category => category.id === targetCategoryId)
+        ? targetCategoryId : null
+      const sourceCategory = workspaceCategoryId(state, draggedId)
+      const targetBase = sortedWorkspaceIds(state, workspaces, targetCategory, draggedId)
+      let insertAt = targetBase.length
+      if (targetWorkspaceId && targetWorkspaceId !== draggedId) {
+        const targetIndex = targetBase.indexOf(targetWorkspaceId)
+        if (targetIndex >= 0) insertAt = targetIndex + (position === 'after' ? 1 : 0)
+      }
+      const targetList = [...targetBase.slice(0, insertAt), draggedId, ...targetBase.slice(insertAt)]
+      const updates = {}
+      targetList.forEach((workspaceId, order) => {
+        const cfg = workspaceConfigOf(state, workspaceId)
+        updates[workspaceId] = {
+          ...cfg,
+          categoryId: targetCategory,
+          collapsed: cfg.collapsed,
+          order,
+        }
+      })
+      if (sourceCategory !== targetCategory) {
+        sortedWorkspaceIds(state, workspaces, sourceCategory, draggedId).forEach((workspaceId, order) => {
+          if (!updates[workspaceId]) updates[workspaceId] = { ...workspaceConfigOf(state, workspaceId), order }
+        })
+      }
+      return { ...state, workspaces: { ...state.workspaces, ...updates } }
     }
 
     function categoryOptions(categories, excludeId) {
@@ -590,7 +710,9 @@ window.__ModuleLoader__.load({
           const fallbackParent = target.parentId || null
           const workspaces = {}
           for (const [id, cfg] of Object.entries(prev.workspaces)) {
-            workspaces[id] = cfg.categoryId === target.id ? { ...cfg, categoryId: fallbackParent } : cfg
+            workspaces[id] = cfg.categoryId === target.id
+              ? { ...cfg, categoryId: fallbackParent, order: null }
+              : cfg
           }
           return {
             ...prev,
@@ -647,35 +769,51 @@ window.__ModuleLoader__.load({
 
     /* -------------------------------------------------------- workspace modal */
 
-    function WorkspaceModal({ workspaceId }) {
+    function WorkspaceModal({ workspaceId, initialCategoryId, workspacePath, workspaceTitle: initialWorkspaceTitle, isNew }) {
       const app = useApp()
       const { state, setState, t, setModal, notify, workspaces } = app
       const workspace = workspaces.find(item => item.workspaceId === workspaceId)
       const cfg = { ...defaultWorkspaceConfig(), ...(state.workspaces[workspaceId] || {}) }
-      const [categoryId, setCategoryId] = useState(cfg.categoryId || '')
-      const [note, setNote] = useState(cfg.note || '')
       const options = useMemo(() => categorySelectOptions(state.categories, null), [state.categories])
+      const initialCategory = typeof initialCategoryId === 'string' ? initialCategoryId : (cfg.categoryId || '')
+      const [categoryId, setCategoryId] = useState(initialCategory && state.categories.some(category => category.id === initialCategory) ? initialCategory : '')
+      const [note, setNote] = useState(cfg.note || '')
 
       const save = () => {
-        setState(prev => ({
-          ...prev,
-          workspaces: {
-            ...prev.workspaces,
-            [workspaceId]: {
-              ...defaultWorkspaceConfig(),
-              ...(prev.workspaces[workspaceId] || {}),
-              categoryId: categoryId || null,
-              note: note.trim(),
+        const selectedCategoryId = categoryId || null
+        setState(prev => {
+          const previousCategoryId = workspaceCategoryId(prev, workspaceId)
+          const base = {
+            ...prev,
+            workspaces: {
+              ...prev.workspaces,
+              [workspaceId]: {
+                ...defaultWorkspaceConfig(),
+                ...(prev.workspaces[workspaceId] || {}),
+                note: note.trim(),
+              },
             },
-          },
-        }))
+          }
+          const moved = previousCategoryId === selectedCategoryId
+            ? { ...base, workspaces: { ...base.workspaces, [workspaceId]: { ...base.workspaces[workspaceId], categoryId: selectedCategoryId } } }
+            : moveWorkspaceOrder(base, workspaces, workspaceId, selectedCategoryId, null, 'inside')
+          return {
+            ...moved,
+            categories: selectedCategoryId
+              ? moved.categories.map(category => category.id === selectedCategoryId ? { ...category, collapsed: false } : category)
+              : moved.categories,
+          }
+        })
         notify(t('workspaceSaved'))
         setModal(null)
       }
 
-      const title = workspace ? workspaceTitle(workspace, t('untitledWorkspace')) : t('untitledWorkspace')
+      const title = workspace
+        ? workspaceTitle(workspace, initialWorkspaceTitle || t('untitledWorkspace'))
+        : (initialWorkspaceTitle || baseName(workspacePath) || t('untitledWorkspace'))
+      const displayPath = workspace ? workspace.path : (workspacePath || '')
       return h(Modal, {
-        title: t('editWorkspace'), onClose: () => setModal(null), width: '460px',
+        title: isNew ? t('newWorkspace') : t('editWorkspace'), onClose: () => setModal(null), width: '460px',
         footer: h(Fragment, null,
           h('span', { className: 'wt-push' }),
           h(Button, { onClick: () => setModal(null) }, t('cancel')),
@@ -685,7 +823,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'wt-form' },
           h('div', { className: 'wt-ws-summary' },
             h('div', { className: 'wt-ws-summary-title' }, title),
-            h('div', { className: 'wt-ws-summary-path', title: workspace ? workspace.path : '' }, workspace ? workspace.path : '')
+            h('div', { className: 'wt-ws-summary-path', title: displayPath }, displayPath)
           ),
           h('label', { className: 'wt-field' },
             h('span', { className: 'wt-label' }, t('category')),
@@ -964,8 +1102,9 @@ window.__ModuleLoader__.load({
     function WorkspaceRow({ workspace, depth }) {
       const app = useApp()
       const { state, setState, t, sessions, archivedSet, currentId, notify,
-        openWorkspace, startSession, setModal, dragWorkspaceId, setDragWorkspaceId,
+        openWorkspace, startSession, setModal, moveWorkspace, dragWorkspaceId, setDragWorkspaceId,
         archivedFilter, triggerProps } = app
+      const [dropPos, setDropPos] = useState(null)
       const cfg = { ...defaultWorkspaceConfig(), ...(state.workspaces[workspace.workspaceId] || {}) }
       const sessionList = []
       if (Array.isArray(workspace.sessionIds) && sessions.byId) {
@@ -990,22 +1129,60 @@ window.__ModuleLoader__.load({
       })
 
       const startDrag = event => {
+        if (event.target && typeof event.target.closest === 'function' && event.target.closest('button')) {
+          event.preventDefault()
+          return
+        }
         setDragWorkspaceId(workspace.workspaceId)
         try {
           event.dataTransfer.effectAllowed = 'move'
           event.dataTransfer.setData('text/plain', workspace.workspaceId)
         } catch (error) { /* dataTransfer can be unavailable in synthetic events */ }
       }
-      const endDrag = () => setDragWorkspaceId(null)
+      const endDrag = () => { setDragWorkspaceId(null); setDropPos(null) }
+      const dragOver = event => {
+        if (!dragWorkspaceId || dragWorkspaceId === workspace.workspaceId) return
+        event.preventDefault()
+        event.stopPropagation()
+        try { event.dataTransfer.dropEffect = 'move' } catch (error) { /* ignore */ }
+        const rect = event.currentTarget.getBoundingClientRect()
+        const next = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
+        if (dropPos !== next) setDropPos(next)
+      }
+      const dragLeave = event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setDropPos(null)
+      }
+      const drop = event => {
+        if (!dragWorkspaceId || dragWorkspaceId === workspace.workspaceId) return
+        event.preventDefault()
+        event.stopPropagation()
+        let position = dropPos
+        if (!position) {
+          const rect = event.currentTarget.getBoundingClientRect()
+          position = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
+        }
+        const targetCategoryId = cfg.categoryId && state.categories.some(category => category.id === cfg.categoryId)
+          ? cfg.categoryId : null
+        moveWorkspace(dragWorkspaceId, targetCategoryId, workspace.workspaceId, position)
+        setDragWorkspaceId(null)
+        setDropPos(null)
+        notify(t('orderChanged'))
+      }
 
       return h('div', { className: 'wt-ws-group' },
         h('div', {
-          className: 'wt-row wt-workspace' + (cfg.collapsed ? '' : ' wt-workspace-open') + (dragWorkspaceId === workspace.workspaceId ? ' wt-dragging' : ''),
+          className: 'wt-row wt-workspace' + (cfg.collapsed ? '' : ' wt-workspace-open')
+            + (dragWorkspaceId === workspace.workspaceId ? ' wt-dragging' : '')
+            + (dropPos === 'before' ? ' wt-drop-before' : '')
+            + (dropPos === 'after' ? ' wt-drop-after' : ''),
           style: { paddingLeft: (8 + depth * 14) + 'px' },
           title: workspace.path || title,
           draggable: true,
           onDragStart: startDrag,
           onDragEnd: endDrag,
+          onDragOver: dragOver,
+          onDragLeave: dragLeave,
+          onDrop: drop,
           onClick: () => patch({ collapsed: !cfg.collapsed }),
           ...(menuTrigger || {}),
         },
@@ -1038,8 +1215,8 @@ window.__ModuleLoader__.load({
     function CategoryNode({ node, depth }) {
       const app = useApp()
       const { state, setState, t, grouped, subtreeCounts, filterActive, dragWorkspaceId, setDragWorkspaceId,
-        notify, setModal } = app
-      const [over, setOver] = useState(false)
+        dragCategoryId, setDragCategoryId, notify, setModal, addWorkspaceToCategory, moveWorkspace } = app
+      const [dropPos, setDropPos] = useState(null)
       const workspaces = grouped.get(node.id) || []
       const count = subtreeCounts.get(node.id) || 0
       if (filterActive && count === 0) return null
@@ -1049,38 +1226,75 @@ window.__ModuleLoader__.load({
         ...prev,
         categories: prev.categories.map(category => category.id === node.id ? { ...category, collapsed: !category.collapsed } : category),
       }))
-
+      const startDrag = event => {
+        if (event.target && typeof event.target.closest === 'function' && event.target.closest('button')) {
+          event.preventDefault()
+          return
+        }
+        setDragCategoryId(node.id)
+        try {
+          event.dataTransfer.effectAllowed = 'move'
+          event.dataTransfer.setData('text/plain', 'category:' + node.id)
+        } catch (error) { /* dataTransfer can be unavailable in synthetic events */ }
+      }
+      const endDrag = () => { setDragCategoryId(null); setDropPos(null) }
       const drop = event => {
         event.preventDefault()
         event.stopPropagation()
-        setOver(false)
-        if (!dragWorkspaceId) return
-        setState(prev => {
-          const previous = prev.workspaces[dragWorkspaceId] || defaultWorkspaceConfig()
-          return {
+        const position = dropPos
+        setDropPos(null)
+        if (dragWorkspaceId) {
+          moveWorkspace(dragWorkspaceId, node.id, null, 'inside')
+          setState(prev => ({
             ...prev,
             categories: prev.categories.map(category => category.id === node.id ? { ...category, collapsed: false } : category),
-            workspaces: { ...prev.workspaces, [dragWorkspaceId]: { ...defaultWorkspaceConfig(), ...previous, categoryId: node.id, collapsed: false } },
+          }))
+          setDragWorkspaceId(null)
+          notify(t('workspaceMoved') + ' → ' + node.name)
+          return
+        }
+        if (!dragCategoryId || dragCategoryId === node.id) return
+        const targetPosition = position || 'inside'
+        setState(prev => {
+          const categories = moveCategoryRelative(prev.categories, dragCategoryId, node.id, targetPosition)
+          if (categories === prev.categories) return prev
+          return {
+            ...prev,
+            categories: categories.map(category => (
+              targetPosition === 'inside' && category.id === node.id ? { ...category, collapsed: false } : category
+            )),
           }
         })
-        setDragWorkspaceId(null)
-        notify(t('workspaceMoved') + ' → ' + node.name)
+        setDragCategoryId(null)
+        notify(t('orderChanged'))
       }
       const dragOver = event => {
-        if (!dragWorkspaceId) return
+        if (!dragWorkspaceId && !dragCategoryId) return
+        if (dragCategoryId === node.id) return
         event.preventDefault()
         event.stopPropagation()
         try { event.dataTransfer.dropEffect = 'move' } catch (error) { /* ignore */ }
-        if (!over) setOver(true)
+        if (dragWorkspaceId) {
+          if (dropPos !== 'inside') setDropPos('inside')
+          return
+        }
+        const rect = event.currentTarget.getBoundingClientRect()
+        const ratio = rect.height > 0 ? (event.clientY - rect.top) / rect.height : 0.5
+        const next = ratio < 0.28 ? 'before' : ratio > 0.72 ? 'after' : 'inside'
+        if (dropPos !== next) setDropPos(next)
       }
       const dragLeave = event => {
-        if (!event.currentTarget.contains(event.relatedTarget)) setOver(false)
+        if (!event.currentTarget.contains(event.relatedTarget)) setDropPos(null)
       }
+      const dragClass = dropPos === 'before' ? ' wt-drop-before' : dropPos === 'after' ? ' wt-drop-after' : dropPos === 'inside' ? ' wt-drop-active' : ''
 
       return h('div', { className: 'wt-cat', 'data-category-id': node.id },
         h('div', {
-          className: 'wt-row wt-category' + (over ? ' wt-drop-active' : ''),
+          className: 'wt-row wt-category' + dragClass,
           style: { paddingLeft: (8 + depth * 14) + 'px' },
+          draggable: true,
+          onDragStart: startDrag,
+          onDragEnd: endDrag,
           onClick: toggle,
           onDragOver: dragOver,
           onDragLeave: dragLeave,
@@ -1099,6 +1313,7 @@ window.__ModuleLoader__.load({
               : h('span', { className: 'wt-name', title: node.name }, node.name),
           node.collapsed ? h('span', { className: 'wt-meta' }, String(count)) : null,
           h('div', { className: 'wt-row-actions' },
+            h(IconBtn, { icon: 'folderPlus', title: t('addWorkspaceToCategory'), onClick: () => addWorkspaceToCategory(node.id) }),
             h(IconBtn, { icon: 'plus', title: t('addSubcategory'), onClick: () => setModal({ type: 'category', parentId: node.id }) }),
             h(IconBtn, { icon: 'edit', title: t('editCategory'), onClick: () => setModal({ type: 'category', category: node }) })
           )
@@ -1119,8 +1334,9 @@ window.__ModuleLoader__.load({
 
     function UncategorizedSection({ workspaces }) {
       const app = useApp()
-      const { state, setState, t, dragWorkspaceId, setDragWorkspaceId, notify, filterActive } = app
-      const [over, setOver] = useState(false)
+      const { state, setState, t, dragWorkspaceId, setDragWorkspaceId, dragCategoryId, setDragCategoryId,
+        notify, filterActive, moveWorkspace } = app
+      const [dropPos, setDropPos] = useState(null)
       if (filterActive && workspaces.length === 0) return null
       const collapsed = state.prefs.uncategorizedCollapsed === true
       const toggle = () => setState(prev => ({
@@ -1129,29 +1345,34 @@ window.__ModuleLoader__.load({
       const drop = event => {
         event.preventDefault()
         event.stopPropagation()
-        setOver(false)
-        if (!dragWorkspaceId) return
+        setDropPos(null)
+        if (dragWorkspaceId) {
+          moveWorkspace(dragWorkspaceId, null, null, 'inside')
+          setState(prev => ({ ...prev, prefs: { ...prev.prefs, uncategorizedCollapsed: false } }))
+          setDragWorkspaceId(null)
+          notify(t('workspaceMoved') + ' → ' + t('uncategorized'))
+          return
+        }
+        if (!dragCategoryId) return
         setState(prev => {
-          const previous = prev.workspaces[dragWorkspaceId] || defaultWorkspaceConfig()
-          return {
-            ...prev, prefs: { ...prev.prefs, uncategorizedCollapsed: false },
-            workspaces: { ...prev.workspaces, [dragWorkspaceId]: { ...defaultWorkspaceConfig(), ...previous, categoryId: null, collapsed: false } },
-          }
+          const categories = moveCategoryToRootEnd(prev.categories, dragCategoryId)
+          if (categories === prev.categories) return prev
+          return { ...prev, categories, prefs: { ...prev.prefs, uncategorizedCollapsed: false } }
         })
-        setDragWorkspaceId(null)
-        notify(t('workspaceMoved') + ' → ' + t('uncategorized'))
+        setDragCategoryId(null)
+        notify(t('orderChanged'))
       }
       const dragOver = event => {
-        if (!dragWorkspaceId) return
+        if (!dragWorkspaceId && !dragCategoryId) return
         event.preventDefault()
         event.stopPropagation()
         try { event.dataTransfer.dropEffect = 'move' } catch (error) { /* ignore */ }
-        if (!over) setOver(true)
+        if (dropPos !== 'inside') setDropPos('inside')
       }
-      const dragLeave = event => { if (!event.currentTarget.contains(event.relatedTarget)) setOver(false) }
+      const dragLeave = event => { if (!event.currentTarget.contains(event.relatedTarget)) setDropPos(null) }
       return h('div', { className: 'wt-cat wt-cat-uncategorized' },
         h('div', {
-          className: 'wt-row wt-category wt-uncat-row' + (over ? ' wt-drop-active' : ''),
+          className: 'wt-row wt-category wt-uncat-row' + (dropPos === 'inside' ? ' wt-drop-active' : ''),
           style: { paddingLeft: '8px' },
           onClick: toggle, onDragOver: dragOver, onDragLeave: dragLeave, onDrop: drop,
         },
@@ -1289,6 +1510,7 @@ window.__ModuleLoader__.load({
       const [modal, setModal] = useState(null)
       const [toast, setToast] = useState(null)
       const [dragWorkspaceId, setDragWorkspaceId] = useState(null)
+      const [dragCategoryId, setDragCategoryId] = useState(null)
       const [now, setNow] = useState(() => Date.now())
       const toastTimer = useRef(null)
       const notify = useCallback((message, kind) => {
@@ -1329,10 +1551,10 @@ window.__ModuleLoader__.load({
         }
       }, [appCtx, notify, t, archivedSet])
 
-      const startSession = useCallback(workspaceId => {
+      const startSession = useCallback((workspaceId, options) => {
         try {
           const service = appCtx.get('uiWorkspace')
-          if (service && typeof service.startSession === 'function') { service.startSession(workspaceId); return }
+          if (service && typeof service.startSession === 'function') { service.startSession(workspaceId, options); return }
           notify(t('openFailed'), 'error')
         } catch (error) {
           notify(t('openFailed') + ': ' + String((error && error.message) || error), 'error')
@@ -1348,7 +1570,8 @@ window.__ModuleLoader__.load({
         startSession(workspace.workspaceId)
       }, [sessions, archivedSet, currentId, openSession, startSession])
 
-      const addWorkspace = useCallback(async () => {
+      const createWorkspace = useCallback(async options => {
+        const opts = options || {}
         const service = appCtx.get('uiWorkspace')
         if (!service || typeof service.pickDirectory !== 'function') { notify(t('pickerUnavailable'), 'error'); return }
         try {
@@ -1358,12 +1581,43 @@ window.__ModuleLoader__.load({
           if (!workspaceService || typeof workspaceService.create !== 'function') {
             notify(t('workspaceServiceUnavailable'), 'error'); return
           }
-          await workspaceService.create({ path })
+          const created = await workspaceService.create({ path })
+          const workspaceId = created && created.workspaceId
+          if (workspaceId) startSession(workspaceId, { clearPreviousDraft: false })
+          if (opts.categoryId && workspaceId) {
+            setState(prev => {
+              if (!prev.categories.some(category => category.id === opts.categoryId)) return prev
+              const previous = prev.workspaces[workspaceId] || defaultWorkspaceConfig()
+              return {
+                ...prev,
+                categories: prev.categories.map(category => category.id === opts.categoryId ? { ...category, collapsed: false } : category),
+                workspaces: {
+                  ...prev.workspaces,
+                  [workspaceId]: { ...defaultWorkspaceConfig(), ...previous, categoryId: opts.categoryId },
+                },
+              }
+            })
+          } else if (opts.configure && workspaceId) {
+            setModal({
+              type: 'workspace',
+              workspaceId,
+              initialCategoryId: opts.categoryId || '',
+              workspacePath: (created && created.path) || path,
+              workspaceTitle: (created && created.title) || baseName(path),
+              isNew: true,
+            })
+          }
           notify(t('workspaceAdded'))
         } catch (error) {
           notify(String((error && error.message) || error), 'error')
         }
-      }, [appCtx, notify, t])
+      }, [appCtx, notify, setModal, setState, startSession, t])
+
+      const addWorkspace = useCallback(() => createWorkspace({ configure: true }), [createWorkspace])
+      const addWorkspaceToCategory = useCallback(categoryId => createWorkspace({ categoryId }), [createWorkspace])
+      const moveWorkspace = useCallback((draggedId, targetCategoryId, targetWorkspaceId, position) => {
+        setState(prev => moveWorkspaceOrder(prev, workspaces, draggedId, targetCategoryId, targetWorkspaceId, position))
+      }, [workspaces])
 
       const tree = useMemo(() => buildTree(state.categories), [state.categories])
       const queryNorm = query.trim().toLowerCase()
@@ -1385,6 +1639,18 @@ window.__ModuleLoader__.load({
             ? cfg.categoryId : null
           if (!map.has(categoryId)) map.set(categoryId, [])
           map.get(categoryId).push(workspace)
+        }
+        const nativeIndex = new Map(filtered.map((workspace, index) => [workspace.workspaceId, index]))
+        for (const list of map.values()) {
+          list.sort((a, b) => {
+            const oa = state.workspaces[a.workspaceId] && state.workspaces[a.workspaceId].order
+            const ob = state.workspaces[b.workspaceId] && state.workspaces[b.workspaceId].order
+            const hasA = Number.isFinite(oa)
+            const hasB = Number.isFinite(ob)
+            if (hasA && hasB && oa !== ob) return oa - ob
+            if (hasA !== hasB) return hasA ? -1 : 1
+            return nativeIndex.get(a.workspaceId) - nativeIndex.get(b.workspaceId)
+          })
         }
         return map
       }, [filtered, state.workspaces, state.categories])
@@ -1408,8 +1674,9 @@ window.__ModuleLoader__.load({
         state, setState, t, appCtx, workspaces, sessions, archivedSet, currentId, now,
         archivedFilter, setArchivedFilter, triggerProps,
         filterActive: filterActive || archivedFilter === 'only', grouped, subtreeCounts, dragWorkspaceId, setDragWorkspaceId,
+        dragCategoryId, setDragCategoryId, moveWorkspace,
         setQuery, query, setModal, notify, openSession, startSession, openWorkspace,
-        addWorkspace, wide, expandSidebar,
+        addWorkspace, addWorkspaceToCategory, wide, expandSidebar,
       }
 
       const header = h('div', { className: 'wt-header' },
@@ -1469,7 +1736,13 @@ window.__ModuleLoader__.load({
       let modalNode = null
       if (modal) {
         if (modal.type === 'category') modalNode = h(CategoryModal, { category: modal.category, parentId: modal.parentId })
-        else if (modal.type === 'workspace') modalNode = h(WorkspaceModal, { workspaceId: modal.workspaceId })
+        else if (modal.type === 'workspace') modalNode = h(WorkspaceModal, {
+          workspaceId: modal.workspaceId,
+          initialCategoryId: modal.initialCategoryId,
+          workspacePath: modal.workspacePath,
+          workspaceTitle: modal.workspaceTitle,
+          isNew: modal.isNew,
+        })
         else if (modal.type === 'settings') modalNode = h(SettingsModal)
         else if (modal.type === 'order') modalNode = h(CategoryOrderModal)
         else if (modal.type === 'transfer') modalNode = h(TransferModal)
@@ -1547,8 +1820,11 @@ window.__ModuleLoader__.load({
 .wt-cat-fill { padding: 2px 7px; border-radius: 5px; line-height: 1.35; font-weight: 600; }
 .wt-cat-body { display: flex; flex-direction: column; }
 .wt-drop-hint { margin: 2px 4px 5px 22px; padding: 4px 8px; border: 1px dashed var(--wt-border); border-radius: var(--wt-radius); color: var(--wt-fg3); font-size: 12px; text-align: center; }
-.wt-row.wt-drop-active { background: color-mix(in srgb, var(--wt-accent) 14%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--wt-accent) 55%, transparent); }
-.wt-dragging { opacity: .45; }
+    .wt-row.wt-drop-active { background: color-mix(in srgb, var(--wt-accent) 14%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--wt-accent) 55%, transparent); }
+    .wt-row.wt-drop-before::before, .wt-row.wt-drop-after::after { content: ''; position: absolute; left: 4px; right: 4px; height: 2px; border-radius: 2px; background: var(--wt-accent); pointer-events: none; z-index: 1; }
+    .wt-row.wt-drop-before::before { top: -1px; }
+    .wt-row.wt-drop-after::after { bottom: -1px; }
+    .wt-dragging { opacity: .45; }
 .wt-session { min-height: 31px; font-size: 13.5px; color: var(--wt-fg2); background: transparent; border: 0; width: 100%; text-align: left; font-family: inherit; }
 .wt-session:hover { color: var(--wt-fg); background: var(--wt-hover); }
 .wt-session-current { color: var(--wt-fg); font-weight: 500; background: color-mix(in srgb, var(--wt-accent) 11%, transparent); }
