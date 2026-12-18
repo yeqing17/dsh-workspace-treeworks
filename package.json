@@ -26,7 +26,8 @@
   "type": "module",
   "scripts": {
     "check": "node --check client.js && node --check index.js",
-    "test": "node test/ssr.test.cjs && node test/ui-interaction.test.cjs"
+    "test": "node test/ssr.test.cjs && node test/ui-interaction.test.cjs",
+    "screenshots": "node scripts/make-screenshots.cjs"
   },
   "exports": {
     ".": "./index.js",
@@ -40,6 +41,7 @@
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
+    "assets/screenshots/*.png",
     "README.md",
     "LICENSE"
   ],

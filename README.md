@@ -14,6 +14,30 @@
 - **导入 / 导出**：入口统一放在「设置」弹窗中，JSON 格式；导出包含分类、工作区配置、偏好和 `workspacePaths` 路径映射。导入支持「合并」或「替换」，跨配置时按路径重新映射工作区 ID，未匹配到本机的工作区配置会被跳过并提示。
 - **本地持久化**：数据保存在 Web 客户端的 `localStorage`（键 `dsh.workspace-tree.v1`），不修改 DSH 原生工作区数据。
 
+## 截图
+
+> 截图由仓库内的演示脚本使用 mock 数据渲染，不包含真实工作区信息。
+
+深色主题：分类树、会话相对时间与运行中状态。
+
+![深色主题下的分类树](assets/screenshots/workspace-tree-dark.png)
+
+浅色主题：分类文字填充底色样式。
+
+![浅色主题下的分类文字填充底色](assets/screenshots/workspace-tree-light-fill.png)
+
+设置弹窗：分类颜色样式与导入 / 导出入口。
+
+![设置弹窗](assets/screenshots/workspace-settings.png)
+
+添加工作区时直接配置分类和备注。
+
+![工作区配置弹窗](assets/screenshots/workspace-config.png)
+
+原生归档会话筛选菜单。
+
+![归档筛选菜单](assets/screenshots/archive-filter.png)
+
 ## 目录
 
 ```
@@ -22,6 +46,8 @@ cordis.patch.yml
 index.js        主机侧空插件（仅用于挂载）
 client.js       全部 UI / 状态 / 导入导出逻辑
 test/          无头 SSR 与 DOM 交互测试
+scripts/        README 截图生成脚本（mock 数据）
+assets/         截图等展示资源
 locale/         插件详情页本地化
 icon.svg
 LICENSE
@@ -75,6 +101,13 @@ npm test
 ## 开发提示
 
 `client.js` 是不经构建的 `window.__ModuleLoader__` 模块，使用 `React.createElement`（无 JSX）。修改后重新加载 DSH 或刷新页面即可；状态结构变更时请递增 `STORAGE_KEY` 版本或增加迁移。
+
+重新生成 README 截图（需要本机安装 Chrome 或 Edge）：
+
+```powershell
+npm install
+npm run screenshots
+```
 
 ## 许可
 
