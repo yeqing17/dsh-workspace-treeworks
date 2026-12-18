@@ -1,6 +1,6 @@
 {
   "name": "dsh-workspace-treeworks",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Organize DSH sidebar workspaces with nested categories, color styles, and archived-session filtering, with JSON import and export.",
   "license": "MIT",
   "repository": {
