@@ -20,18 +20,26 @@ function createMock() {
   const now = Date.now()
   const workspacesSnapshot = {
     items: [
-      { workspaceId: 'w_treeworks', title: 'TreeWorks', path: 'D:\\projects\\treeworks', sessionIds: ['s_readme', 's_run', 's_menu', 's_drag', 's_arch'] },
-      { workspaceId: 'w_docs', title: '文档站', path: 'D:\\projects\\docs-site', sessionIds: [] },
-      { workspaceId: 'w_console', title: 'Web Console', path: 'D:\\projects\\web-console', sessionIds: ['s_color', 's_console'] },
-      { workspaceId: 'w_api', title: 'API 服务', path: 'D:\\projects\\api-service', sessionIds: ['s_api'] },
-      { workspaceId: 'w_blog', title: '个人博客', path: 'D:\\projects\\blog', sessionIds: ['s_blog'] },
-      { workspaceId: 'w_sandbox', title: '临时笔记', path: 'D:\\notes\\sandbox', sessionIds: ['s_note'] },
+      { workspaceId: 'w_treeworks', title: 'TreeWorks', path: 'D:\\projects\\treeworks', sessionIds: ['s_readme', 's_run', 's_menu', 's_drag', 's_arch'], defaultEnvironmentId: 'env_treeworks' },
+      { workspaceId: 'w_docs', title: '文档站', path: 'D:\\projects\\docs-site', sessionIds: [], defaultEnvironmentId: 'env_docs' },
+      { workspaceId: 'w_console', title: 'Web Console', path: 'D:\\projects\\web-console', sessionIds: ['s_color', 's_console'], defaultEnvironmentId: 'env_console' },
+      { workspaceId: 'w_api', title: 'API 服务', path: 'D:\\projects\\api-service', sessionIds: ['s_api'], defaultEnvironmentId: 'env_api' },
+      { workspaceId: 'w_blog', title: '个人博客', path: 'D:\\projects\\blog', sessionIds: ['s_blog'], defaultEnvironmentId: 'env_blog' },
+      { workspaceId: 'w_sandbox', title: '临时笔记', path: 'D:\\notes\\sandbox', sessionIds: ['s_note'], defaultEnvironmentId: 'env_sandbox' },
     ],
     archivedSessionIds: ['s_arch'],
     pinnedSessionIds: [],
     phase: 'ready',
     state: 'ready',
   }
+  const environmentsSnapshot = [
+    { environmentId: 'env_treeworks', resources: [{ kind: 'dir', path: 'D:\\projects\\treeworks' }] },
+    { environmentId: 'env_docs', resources: [{ kind: 'dir', path: 'D:\\projects\\docs-site' }] },
+    { environmentId: 'env_console', resources: [{ kind: 'dir', path: 'D:\\projects\\web-console' }] },
+    { environmentId: 'env_api', resources: [{ kind: 'dir', path: 'D:\\projects\\api-service' }] },
+    { environmentId: 'env_blog', resources: [{ kind: 'dir', path: 'D:\\projects\\blog' }] },
+    { environmentId: 'env_sandbox', resources: [{ kind: 'dir', path: 'D:\\notes\\sandbox' }] },
+  ]
   const sessionsSnapshot = {
     ids: ['s_readme', 's_run', 's_menu', 's_drag', 's_arch', 's_color', 's_console', 's_api', 's_blog', 's_note'],
     byId: {
@@ -49,6 +57,7 @@ function createMock() {
   }
   return {
     workspacesSnapshot,
+    environmentsSnapshot,
     sessionsSnapshot,
     nextPickedPath: null,
     state: {
@@ -124,20 +133,36 @@ const fakeCtx = {
       return {
         openSession() {},
         startSession() {},
+        realignBlank() {},
         async pickDirectory() { return activeMock ? activeMock.nextPickedPath : null },
       }
     }
     if (name === 'workspaces') {
       return {
+        environments: {
+          getSnapshot() { return activeMock ? activeMock.environmentsSnapshot : [] },
+          subscribe() { return () => {} },
+        },
+        async updateEnvironment(environmentId, resources) {
+          const environment = activeMock.environmentsSnapshot.find(item => item.environmentId === environmentId)
+          const nextResources = resources.map(resource => ({ ...resource }))
+          if (environment) environment.resources = nextResources
+          const workspace = activeMock.workspacesSnapshot.items.find(item => item.defaultEnvironmentId === environmentId)
+          if (workspace && nextResources[0] && nextResources[0].kind === 'dir') workspace.path = nextResources[0].path
+          return environment || { environmentId, resources: nextResources }
+        },
         async create({ path: workspacePath }) {
           const workspaceId = 'w_mock_' + Math.random().toString(36).slice(2, 8)
+          const environmentId = 'e_' + workspaceId
           const workspace = {
             workspaceId,
             title: workspacePath.split(/[\\/]/).filter(Boolean).pop() || 'Untitled',
             path: workspacePath,
             sessionIds: [],
+            defaultEnvironmentId: environmentId,
           }
           activeMock.workspacesSnapshot.items.push(workspace)
+          activeMock.environmentsSnapshot.push({ environmentId, resources: [{ kind: 'dir', path: workspacePath }] })
           return workspace
         },
       }
@@ -445,6 +470,8 @@ const SCENES = [
       await click('.wt-actions [aria-label="添加工作区"]', 'add workspace button')
       const modal = document.querySelector('.wt-modal')
       if (!modal) throw new Error('workspace config modal did not open')
+      mock.nextPickedPath = 'D:\\projects\\studio-site-docs'
+      await click('.wt-modal .wt-add-folder', 'add folder button')
       await setValue(modal.querySelector('select.wt-select'), 'c_dev', 'HTMLSelectElement')
       await setValue(modal.querySelector('input.wt-input'), '新的官网项目')
     },

@@ -41,6 +41,8 @@ const plugin = definition.factory(name => {
 let registered = null
 const opened = []
 const started = []
+const realigned = []
+const updatedEnvironments = []
 let nextPickedPath = null
 let nextWorkspaceSeq = 4
 const fakeCtx = {
@@ -55,20 +57,36 @@ const fakeCtx = {
       return {
         openSession(id) { opened.push(id) },
         startSession(id, options) { started.push({ id, options }) },
+        realignBlank(id) { realigned.push(id) },
         async pickDirectory() { return nextPickedPath },
       }
     }
     if (name === 'workspaces') {
       return {
+        environments: {
+          getSnapshot() { return environmentsSnapshot },
+          subscribe() { return () => {} },
+        },
+        async updateEnvironment(environmentId, resources) {
+          updatedEnvironments.push({ environmentId, resources: resources.map(resource => ({ ...resource })) })
+          const environment = environmentsSnapshot.find(item => item.environmentId === environmentId)
+          if (environment) environment.resources = resources.map(resource => ({ ...resource }))
+          const workspace = workspacesSnapshot.items.find(item => item.defaultEnvironmentId === environmentId)
+          if (workspace && resources[0] && resources[0].kind === 'dir') workspace.path = resources[0].path
+          return environment || { environmentId, resources }
+        },
         async create({ path: workspacePath }) {
           const workspaceId = 'w' + nextWorkspaceSeq++
+          const environmentId = 'e_' + workspaceId
           const workspace = {
             workspaceId,
             title: workspacePath.split(/[\\/]/).filter(Boolean).pop() || 'Untitled',
             path: workspacePath,
             sessionIds: [],
+            defaultEnvironmentId: environmentId,
           }
           workspacesSnapshot.items.push(workspace)
+          environmentsSnapshot.push({ environmentId, resources: [{ kind: 'dir', path: workspacePath }] })
           return workspace
         },
       }
@@ -82,12 +100,17 @@ assert(registered, 'slot registered')
 const STORAGE_KEY = 'dsh.workspace-tree.v1'
 const workspacesSnapshot = {
   items: [
-    { workspaceId: 'w1', title: 'Alpha', path: 'D:\\work\\alpha', sessionIds: ['s1'] },
-    { workspaceId: 'w2', title: 'Beta', path: 'D:\\work\\beta', sessionIds: ['s2'] },
-    { workspaceId: 'w3', title: 'Gamma', path: 'D:\\work\\gamma', sessionIds: [] },
+    { workspaceId: 'w1', title: 'Alpha', path: 'D:\\work\\alpha', sessionIds: ['s1'], defaultEnvironmentId: 'e1' },
+    { workspaceId: 'w2', title: 'Beta', path: 'D:\\work\\beta', sessionIds: ['s2'], defaultEnvironmentId: 'e2' },
+    { workspaceId: 'w3', title: 'Gamma', path: 'D:\\work\\gamma', sessionIds: [], defaultEnvironmentId: 'e3' },
   ],
   archivedSessionIds: ['s2'], pinnedSessionIds: [], phase: 'ready', state: 'ready',
 }
+const environmentsSnapshot = [
+  { environmentId: 'e1', resources: [{ kind: 'dir', path: 'D:\\work\\alpha' }] },
+  { environmentId: 'e2', resources: [{ kind: 'dir', path: 'D:\\work\\beta' }] },
+  { environmentId: 'e3', resources: [{ kind: 'dir', path: 'D:\\work\\gamma' }] },
+]
 const sessionsSnapshot = {
   byId: {
     s1: { id: 's1', title: 'Session One', origin: 'main', blank: false, retainedBy: { mainView: 1 }, updatedAt: Date.now() },
@@ -227,6 +250,19 @@ async function dragRow(source, target, position, onOver) {
   assert(editButtons.length === 3, 'three workspace edit actions available')
   await click(editButtons[0], 'edit workspace')
   assert(modal(), 'workspace modal opens')
+  const folderRows = () => Array.from(modal().querySelectorAll('.wt-folder-row'))
+  assert.strictEqual(folderRows().length, 1, 'workspace modal lists its main folder')
+  assert(folderRows()[0].textContent.includes('D:\\work\\alpha'), 'existing workspace folder path is shown')
+  assert.strictEqual(modal().querySelector('.wt-folder-main').textContent, 'mainFolder', 'main folder tag is shown')
+  assert.strictEqual(modal().querySelector('.wt-folder-remove').disabled, true, 'the only folder cannot be removed')
+  nextPickedPath = 'D:\\work\\alpha-extra'
+  await click(modal().querySelector('.wt-add-folder'), 'add folder to existing workspace')
+  assert.strictEqual(folderRows().length, 2, 'added folder appears in the draft')
+  assert(folderRows()[1].textContent.includes('D:\\work\\alpha-extra'), 'added folder path is shown')
+  assert.strictEqual(updatedEnvironments.length, 0, 'folder update is deferred until save')
+  await click(modal().querySelector('.wt-add-folder'), 'add duplicate folder')
+  assert.strictEqual(folderRows().length, 2, 'duplicate folder is ignored')
+  assert(Array.from(container.querySelectorAll('.wt-toast')).some(node => node.textContent.includes('folderDuplicate')), 'duplicate folder is reported')
   const categorySelect = modal().querySelector('select.wt-select')
   await setValue(categorySelect, categoryId, 'HTMLSelectElement')
   assert(!modal().querySelector('.wt-swatch'), 'workspace modal has no color picker')
@@ -239,6 +275,14 @@ async function dragRow(source, target, position, onOver) {
   assert.strictEqual(s.workspaces.w1.categoryId, categoryId)
   assert.strictEqual(s.workspaces.w1.color, undefined, 'workspace color removed; color follows category')
   assert.strictEqual(s.workspaces.w1.note, 'main app')
+  assert.strictEqual(updatedEnvironments.length, 1, 'folder list is saved through the workspace service')
+  assert.strictEqual(updatedEnvironments[0].environmentId, 'e1', 'folder list updates the workspace environment')
+  assert.deepStrictEqual(
+    updatedEnvironments[0].resources.map(resource => resource.path),
+    ['D:\\work\\alpha', 'D:\\work\\alpha-extra'],
+    'added folder is persisted after the current main folder'
+  )
+  assert.deepStrictEqual(realigned, ['w1'], 'blank sessions are realigned after the folder list changes')
   assert.strictEqual(s.tags, undefined, 'tag registry removed from state')
   assert.strictEqual(s.workspaces.w1.tags, undefined, 'workspace tag field removed')
 
@@ -363,6 +407,14 @@ async function dragRow(source, target, position, onOver) {
   assert.deepStrictEqual(started.at(-1), { id: epsilon.workspaceId, options: { clearPreviousDraft: false } }, 'header add navigates to the new workspace')
   assert(modal().textContent.includes('newWorkspace'), 'new workspace modal has its own title')
   assert(modal().querySelector('.wt-ws-summary-path').textContent.includes('epsilon'), 'new workspace modal shows its path')
+  assert.strictEqual(folderRows().length, 1, 'new workspace modal lists its main folder')
+  nextPickedPath = 'D:\\work\\epsilon-extra'
+  await click(modal().querySelector('.wt-add-folder'), 'add folder while configuring new workspace')
+  assert.strictEqual(folderRows().length, 2, 'new workspace modal accepts another folder')
+  assert(folderRows()[1].textContent.includes('D:\\work\\epsilon-extra'), 'new workspace folder is listed')
+  await click(folderRows()[1].querySelector('.wt-folder-action'), 'make added folder the main folder')
+  assert(folderRows()[0].textContent.includes('D:\\work\\epsilon-extra'), 'chosen folder is shown as main')
+  assert(modal().querySelector('.wt-ws-summary-path').textContent.includes('epsilon-extra'), 'summary path follows the chosen main folder')
   const personal = state().categories.find(category => category.name === 'Personal')
   await setValue(modal().querySelector('select.wt-select'), personal.id, 'HTMLSelectElement')
   await setValue(modal().querySelector('input[placeholder="notePlaceholder"]'), 'new note')
@@ -371,6 +423,15 @@ async function dragRow(source, target, position, onOver) {
   s = state()
   assert.strictEqual(s.workspaces[epsilon.workspaceId].categoryId, personal.id, 'new workspace category set during add')
   assert.strictEqual(s.workspaces[epsilon.workspaceId].note, 'new note', 'new workspace note set during add')
+  assert.strictEqual(updatedEnvironments.length, 2, 'new workspace folder list is saved on configuration')
+  assert.strictEqual(updatedEnvironments[1].environmentId, epsilon.defaultEnvironmentId, 'new workspace environment is updated')
+  assert.deepStrictEqual(
+    updatedEnvironments[1].resources.map(resource => resource.path),
+    ['D:\\work\\epsilon-extra', 'D:\\work\\epsilon'],
+    'chosen main folder is listed first'
+  )
+  assert.strictEqual(epsilon.path, 'D:\\work\\epsilon-extra', 'workspace main path follows the chosen folder')
+  assert.deepStrictEqual(realigned, ['w1', epsilon.workspaceId], 'new workspace blank session is realigned after folder changes')
   const epsilonRow = Array.from(container.querySelectorAll('.wt-workspace'))
     .find(node => node.querySelector('.wt-name').textContent.trim() === 'epsilon')
   assert(epsilonRow, 'configured new workspace rendered')

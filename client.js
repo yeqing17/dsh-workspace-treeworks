@@ -33,6 +33,10 @@ window.__ModuleLoader__.load({
       categoryColorStyle: '分类颜色样式', colorStyleDot: '圆点', colorStyleText: '文字颜色',
       colorStyleFill: '文字填充底色',
       categoryColorStyleHint: '选择分类颜色的显示方式：圆点、直接给分类文字上色，或给分类文字加填充底色。',
+      folders: '工作区文件夹', folderHint: '第一个文件夹是主文件夹，新建会话从这里开始。', addFolder: '添加文件夹',
+      mainFolder: '主文件夹', makeMainFolder: '设为主文件夹', removeFolder: '移除文件夹',
+      folderDuplicate: '该文件夹已添加', folderPickFailed: '选择文件夹失败', folderOnlyOne: '至少保留一个文件夹',
+      folderUnsupported: '当前 DSH 版本不支持在这里编辑工作区文件夹', folderSaveFailed: '保存文件夹失败',
       resetAll: '重置全部配置', resetAllConfirm: '确认重置？', resetAllHint: '会清空分类和工作区配置，不会删除真实工作区。',
       close: '关闭', dataHint: '数据保存在本机浏览器 localStorage，不会写入工作区本身。建议定期导出备份。',
       exportTitle: '导出 / 导入配置', exportTab: '导出', importTab: '导入',
@@ -75,6 +79,10 @@ window.__ModuleLoader__.load({
       categoryColorStyle: 'Category color style', colorStyleDot: 'Color dot',
       colorStyleText: 'Text color', colorStyleFill: 'Filled text background',
       categoryColorStyleHint: 'Choose how category colors are shown: a dot, colored text, or a filled background behind the text.',
+      folders: 'Workspace folders', folderHint: 'The first folder is the main folder where new sessions start.', addFolder: 'Add folder',
+      mainFolder: 'Main', makeMainFolder: 'Set as main', removeFolder: 'Remove folder',
+      folderDuplicate: 'That folder is already added', folderPickFailed: 'Failed to pick folder', folderOnlyOne: 'At least one folder is required',
+      folderUnsupported: 'This DSH version does not support editing workspace folders here', folderSaveFailed: 'Failed to save folders',
       resetAll: 'Reset all settings', resetAllConfirm: 'Confirm reset?', resetAllHint: 'Clears categories and workspace settings without deleting real workspaces.',
       close: 'Close', dataHint: 'Data is stored in this browser localStorage, not in the workspaces themselves. Export regularly to back up.',
       exportTitle: 'Export / Import', exportTab: 'Export', importTab: 'Import',
@@ -771,15 +779,84 @@ window.__ModuleLoader__.load({
 
     function WorkspaceModal({ workspaceId, initialCategoryId, workspacePath, workspaceTitle: initialWorkspaceTitle, isNew }) {
       const app = useApp()
-      const { state, setState, t, setModal, notify, workspaces } = app
+      const { state, setState, t, setModal, notify, workspaces, appCtx } = app
       const workspace = workspaces.find(item => item.workspaceId === workspaceId)
       const cfg = { ...defaultWorkspaceConfig(), ...(state.workspaces[workspaceId] || {}) }
       const options = useMemo(() => categorySelectOptions(state.categories, null), [state.categories])
       const initialCategory = typeof initialCategoryId === 'string' ? initialCategoryId : (cfg.categoryId || '')
       const [categoryId, setCategoryId] = useState(initialCategory && state.categories.some(category => category.id === initialCategory) ? initialCategory : '')
       const [note, setNote] = useState(cfg.note || '')
+      const workspaceService = appCtx.get('workspaces')
+      const environmentSource = workspaceService && workspaceService.environments
+      const environmentId = workspace && workspace.defaultEnvironmentId
+      let environment = null
+      if (environmentId && environmentSource && typeof environmentSource.getSnapshot === 'function') {
+        try {
+          const environments = environmentSource.getSnapshot()
+          environment = Array.isArray(environments) ? environments.find(item => item.environmentId === environmentId) : null
+        } catch (error) { environment = null }
+      }
+      const savedFolders = environment && Array.isArray(environment.resources)
+        ? environment.resources
+          .filter(resource => resource && resource.kind === 'dir' && typeof resource.path === 'string' && resource.path)
+          .map(resource => ({ kind: 'dir', path: resource.path }))
+        : []
+      const fallbackPath = (workspace && workspace.path) || workspacePath || ''
+      const initialFolders = savedFolders.length ? savedFolders : (fallbackPath ? [{ kind: 'dir', path: fallbackPath }] : [])
+      const initialFolderKey = initialFolders.map(folder => pathKey(folder.path)).join('\n')
+      const canEditFolders = Boolean(environmentId && workspaceService && typeof workspaceService.updateEnvironment === 'function')
+      const [folders, setFolders] = useState(initialFolders)
+      const [saving, setSaving] = useState(false)
 
-      const save = () => {
+      const addFolder = async () => {
+        const service = appCtx.get('uiWorkspace')
+        if (!service || typeof service.pickDirectory !== 'function') { notify(t('pickerUnavailable'), 'error'); return }
+        try {
+          const picked = await service.pickDirectory()
+          if (!picked) return
+          if (folders.some(folder => pathKey(folder.path) === pathKey(picked))) {
+            notify(t('folderDuplicate'), 'error')
+            return
+          }
+          setFolders(prev => prev.some(folder => pathKey(folder.path) === pathKey(picked))
+            ? prev
+            : [...prev, { kind: 'dir', path: picked }])
+        } catch (error) {
+          notify(t('folderPickFailed') + ': ' + String((error && error.message) || error), 'error')
+        }
+      }
+
+      const setMainFolder = folderPath => {
+        setFolders(prev => {
+          const picked = prev.find(folder => pathKey(folder.path) === pathKey(folderPath))
+          return picked ? [picked, ...prev.filter(folder => folder !== picked)] : prev
+        })
+      }
+
+      const removeFolder = folderPath => {
+        setFolders(prev => prev.length > 1
+          ? prev.filter(folder => pathKey(folder.path) !== pathKey(folderPath))
+          : prev)
+      }
+
+      const save = async () => {
+        if (saving) return
+        const nextFolders = folders.map(folder => ({ kind: 'dir', path: folder.path }))
+        const foldersChanged = folders.map(folder => pathKey(folder.path)).join('\n') !== initialFolderKey
+        if (foldersChanged) {
+          if (!canEditFolders) { notify(t('folderUnsupported'), 'error'); return }
+          setSaving(true)
+          try {
+            await workspaceService.updateEnvironment(environmentId, nextFolders)
+            const uiService = appCtx.get('uiWorkspace')
+            if (uiService && typeof uiService.realignBlank === 'function') uiService.realignBlank(workspaceId)
+          } catch (error) {
+            setSaving(false)
+            notify(t('folderSaveFailed') + ': ' + String((error && error.message) || error), 'error')
+            return
+          }
+          setSaving(false)
+        }
         const selectedCategoryId = categoryId || null
         setState(prev => {
           const previousCategoryId = workspaceCategoryId(prev, workspaceId)
@@ -811,13 +888,13 @@ window.__ModuleLoader__.load({
       const title = workspace
         ? workspaceTitle(workspace, initialWorkspaceTitle || t('untitledWorkspace'))
         : (initialWorkspaceTitle || baseName(workspacePath) || t('untitledWorkspace'))
-      const displayPath = workspace ? workspace.path : (workspacePath || '')
+      const displayPath = folders.length ? folders[0].path : ((workspace && workspace.path) || workspacePath || '')
       return h(Modal, {
-        title: isNew ? t('newWorkspace') : t('editWorkspace'), onClose: () => setModal(null), width: '460px',
+        title: isNew ? t('newWorkspace') : t('editWorkspace'), onClose: () => { if (!saving) setModal(null) }, width: '460px',
         footer: h(Fragment, null,
           h('span', { className: 'wt-push' }),
-          h(Button, { onClick: () => setModal(null) }, t('cancel')),
-          h(Button, { variant: 'primary', onClick: save }, t('save'))
+          h(Button, { onClick: () => { if (!saving) setModal(null) }, disabled: saving }, t('cancel')),
+          h(Button, { variant: 'primary', onClick: save, disabled: saving }, t('save'))
         ),
       },
         h('div', { className: 'wt-form' },
@@ -835,6 +912,38 @@ window.__ModuleLoader__.load({
               options.map(option => h('option', { key: option.id, value: option.id },
                 '\u00A0'.repeat(option.depth * 2) + option.name))
             )
+          ),
+          h('div', { className: 'wt-field' },
+            h('span', { className: 'wt-label' }, t('folders')),
+            h('div', { className: 'wt-folder-list', role: 'list' },
+              folders.map((folder, index) => {
+                const main = index === 0
+                const only = folders.length === 1
+                return h('div', {
+                  className: 'wt-folder-row', role: 'listitem', key: pathKey(folder.path) + ':' + index, title: folder.path,
+                },
+                  h('span', { className: 'wt-folder-icon', 'aria-hidden': 'true' }, h(Icon, { name: 'folder', size: 14 })),
+                  h('span', { className: 'wt-folder-path' }, folder.path),
+                  main
+                    ? h('span', { className: 'wt-folder-main' }, t('mainFolder'))
+                    : h('button', {
+                      type: 'button', className: 'wt-folder-action', disabled: saving || !canEditFolders,
+                      onClick: () => setMainFolder(folder.path),
+                    }, t('makeMainFolder')),
+                  h('button', {
+                    type: 'button', className: 'wt-folder-remove',
+                    'aria-label': t('removeFolder') + ': ' + folder.path,
+                    title: only ? t('folderOnlyOne') : t('removeFolder'),
+                    disabled: saving || only || !canEditFolders,
+                    onClick: () => removeFolder(folder.path),
+                  }, h(Icon, { name: 'x', size: 12 }))
+                )
+              })
+            ),
+            h('button', {
+              type: 'button', className: 'wt-add-folder', disabled: saving || !canEditFolders, onClick: addFolder,
+            }, h(Icon, { name: 'plus', size: 13 }), t('addFolder')),
+            h('div', { className: 'wt-hint' }, canEditFolders ? t('folderHint') : t('folderUnsupported'))
           ),
           h('label', { className: 'wt-field' },
             h('span', { className: 'wt-label' }, t('note')),
@@ -1898,6 +2007,18 @@ window.__ModuleLoader__.load({
 .wt-ws-summary { padding: 8px 10px; border: 1px solid var(--wt-border); border-radius: 8px; background: var(--dsw-alias-bg-layer-2, rgba(127,127,127,.06)); }
 .wt-ws-summary-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wt-ws-summary-path { margin-top: 2px; font-size: 12px; color: var(--wt-fg3); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wt-folder-list { display: flex; flex-direction: column; gap: 4px; }
+.wt-folder-row { display: flex; align-items: center; gap: 6px; min-height: 34px; padding: 4px 6px 4px 8px; border: 1px solid var(--wt-border); border-radius: 7px; background: var(--dsw-alias-bg-layer-2, rgba(127,127,127,.06)); }
+.wt-folder-row .wt-folder-icon { flex: none; display: inline-flex; color: var(--wt-fg3); }
+.wt-folder-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; color: var(--wt-fg2); }
+.wt-folder-main { flex: none; padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--wt-accent) 14%, transparent); color: var(--wt-accent); font-size: 11.5px; line-height: 1.5; white-space: nowrap; }
+.wt-folder-action { flex: none; height: 24px; padding: 0 7px; border: 0; border-radius: 5px; background: transparent; color: var(--wt-fg2); font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.wt-folder-action:hover { background: var(--wt-hover); color: var(--wt-fg); }
+.wt-folder-remove { flex: none; width: 24px; height: 24px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 5px; background: transparent; color: var(--wt-fg3); cursor: pointer; }
+.wt-folder-remove:hover { background: var(--wt-hover); color: var(--wt-fg); }
+.wt-folder-action:disabled, .wt-folder-remove:disabled, .wt-add-folder:disabled { opacity: .4; cursor: default; }
+.wt-add-folder { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 8px; border: 1px dashed var(--wt-border); border-radius: 6px; background: transparent; color: var(--wt-fg2); font: inherit; font-size: 12.5px; cursor: pointer; }
+.wt-add-folder:hover { background: var(--wt-hover); color: var(--wt-fg); }
 .wt-tabs { display: flex; gap: 2px; margin-bottom: 10px; border-bottom: 1px solid var(--wt-border); }
 .wt-tab { padding: 7px 11px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--wt-fg2); font: inherit; font-size: 14px; cursor: pointer; margin-bottom: -1px; }
 .wt-tab:hover { color: var(--wt-fg); }
