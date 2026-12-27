@@ -112,6 +112,10 @@ npm install
 npm run screenshots
 ```
 
+## 发布到 npm
+
+npm 发布需要人工在交互式终端完成 2FA 验证，详细手动步骤见 [PUBLISH.md](PUBLISH.md)。
+
 ## 许可
 
 MIT，见 [LICENSE](LICENSE)。
