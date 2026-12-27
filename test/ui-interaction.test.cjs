@@ -45,12 +45,44 @@ const realigned = []
 const updatedEnvironments = []
 let nextPickedPath = null
 let nextWorkspaceSeq = 4
+const nativeActionListeners = new Set()
+let nativeDeleteRequest = null
+const deletedWorkspaceIds = []
+let settledWorkspaceActions = 0
+const nativeWorkspaceActionRequest = {
+  getSnapshot() { return nativeDeleteRequest },
+  subscribe(listener) { nativeActionListeners.add(listener); return () => nativeActionListeners.delete(listener) },
+  set(value) {
+    nativeDeleteRequest = value
+    for (const listener of nativeActionListeners) listener()
+  },
+}
+const nativeWorkspaceEntry = {
+  options: { priority: 0, id: 'native-browser' },
+  module: '@deepseek-ai/dsh-client-ui-workspace',
+  inject() {
+    return {
+      hooks: { workspaceActionRequest: nativeWorkspaceActionRequest },
+      async deleteWorkspace(workspaceId) {
+        deletedWorkspaceIds.push(workspaceId)
+        const index = workspacesSnapshot.items.findIndex(workspace => workspace.workspaceId === workspaceId)
+        if (index >= 0) workspacesSnapshot.items.splice(index, 1)
+      },
+      settleWorkspaceAction() {
+        settledWorkspaceActions += 1
+        nativeDeleteRequest = null
+        for (const listener of nativeActionListeners) listener()
+      },
+    }
+  },
+}
 const fakeCtx = {
   effect(fn) { const dispose = fn(); return dispose },
   locale: { register() { return () => {} } },
   slots: {
     inject(name, cb) { return cb() },
     register(options, component) { registered = { options, component }; return () => {} },
+    entries(name) { return name === 'sidebar.workspaces' ? [nativeWorkspaceEntry] : [] },
   },
   get(name) {
     if (name === 'uiWorkspace') {
@@ -130,7 +162,12 @@ function makeProps() {
         return target ? { 'data-menu-target': target.kind + ':' + (target.value.sessionId || target.value.workspaceId) } : {}
       },
     }),
-    t: key => key,
+    t: key => ({
+      deleteWorkspace: 'Delete workspace',
+      deleteWorkspaceDesc: 'Remove {name}?',
+      deleteWorkspacePending: 'Deleting workspace…',
+      deleteWorkspaceFailed: 'Failed to delete workspace',
+    }[key] || key),
   }
 }
 
@@ -490,6 +527,31 @@ async function dragRow(source, target, position, onOver) {
   const beforeInvalidDrop = JSON.stringify(state())
   await dragRow(categoryRow('Work Projects'), categoryRow('Personal'), 'inside')
   assert.strictEqual(JSON.stringify(state()), beforeInvalidDrop, 'category cannot be dropped into its own descendant')
+
+  // 11. Native workspace delete requests are shown and settled by the plugin
+  // because this plugin replaces the native WorkspaceBrowser mount.
+  await act(async () => {
+    nativeWorkspaceActionRequest.set({ action: 'delete', workspaceId: 'w3', displayTitle: 'Gamma' })
+  })
+  await flush()
+  assert(modal() && modal().textContent.includes('Delete workspace'), 'native delete dialog opens in the plugin overlay')
+  assert(modal().textContent.includes('Gamma'), 'delete dialog names the target workspace')
+  await click(byText('.wt-modal .wt-btn', 'cancel'), 'cancel native workspace delete')
+  assert(modal() === null, 'delete dialog closes on cancel')
+  assert.strictEqual(settledWorkspaceActions, 1, 'cancel settles the native action request')
+  assert(workspacesSnapshot.items.some(workspace => workspace.workspaceId === 'w3'), 'cancel keeps the workspace')
+
+  await act(async () => {
+    nativeWorkspaceActionRequest.set({ action: 'delete', workspaceId: 'w3', displayTitle: 'Gamma' })
+  })
+  await flush()
+  assert(modal(), 'delete dialog reopens for the pending request')
+  await click(byText('.wt-modal .wt-btn-danger', 'delete'), 'confirm native workspace delete')
+  await flush()
+  assert(!workspacesSnapshot.items.some(workspace => workspace.workspaceId === 'w3'), 'native delete removes the workspace')
+  assert.deepStrictEqual(deletedWorkspaceIds, ['w3'], 'delete targets the requested workspace')
+  assert(modal() === null, 'delete dialog closes after the workspace disappears')
+  assert.strictEqual(settledWorkspaceActions, 2, 'successful delete settles the native action request')
 
   console.log('UI interaction test OK')
   await act(async () => { root.unmount() })

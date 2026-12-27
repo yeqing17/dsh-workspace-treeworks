@@ -24,6 +24,8 @@ window.__ModuleLoader__.load({
       addFirstCategory: '新建分类', addFirstWorkspace: '添加工作区',
       newCategory: '新建分类', editCategory: '编辑分类', name: '名称', color: '颜色', parent: '父分类',
       rootOption: '顶层', auto: '自动', save: '保存', cancel: '取消', delete: '删除', deleteConfirm: '确认删除？',
+      deleteWorkspace: '删除工作区', deleteWorkspaceDesc: '将把“{name}”从工作区列表中移除。文件夹与会话记录会保留，其会话将显示在“未分组”下。',
+      deleteWorkspacePending: '正在删除工作区…', deleteWorkspaceFailed: '删除工作区失败',
       addWorkspaceToCategory: '添加工作区到此分类',
       addSubcategory: '添加子分类', edit: '编辑', newWorkspace: '工作区配置', editWorkspace: '配置工作区',
       reorderCategories: '调整分类顺序', reorderHint: '在主树中拖拽分类或用上下箭头调整顺序；拖到分类中间可移入其下级。工作区也可以拖拽排序或跨分类移动。',
@@ -70,6 +72,8 @@ window.__ModuleLoader__.load({
       addFirstCategory: 'New category', addFirstWorkspace: 'Add workspace',
       newCategory: 'New category', editCategory: 'Edit category', name: 'Name', color: 'Color', parent: 'Parent category',
       rootOption: 'Top level', auto: 'Auto', save: 'Save', cancel: 'Cancel', delete: 'Delete', deleteConfirm: 'Confirm delete?',
+      deleteWorkspace: 'Delete workspace', deleteWorkspaceDesc: 'This removes “{name}” from the workspace list. The folder and session logs will be kept. Its sessions will appear under Ungrouped.',
+      deleteWorkspacePending: 'Deleting workspace…', deleteWorkspaceFailed: 'Failed to delete workspace',
       addWorkspaceToCategory: 'Add workspace to this category',
       addSubcategory: 'Add subcategory', edit: 'Edit', newWorkspace: 'Workspace settings', editWorkspace: 'Configure workspace',
       reorderCategories: 'Reorder categories', reorderHint: 'Drag categories in the tree or use the arrows. Drop a category on another to nest it. Workspaces can also be dragged to reorder or move between categories.',
@@ -1589,6 +1593,80 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /* ------------------------------------------------------- native workspace delete */
+
+    function findNativeWorkspaceActions(appCtx) {
+      try {
+        const slots = appCtx && (appCtx.slots || (typeof appCtx.get === 'function' ? appCtx.get('slots') : null))
+        if (!slots || typeof slots.entries !== 'function') return null
+        const entries = slots.entries('sidebar.workspaces') || []
+        for (const entry of entries) {
+          if (!entry || typeof entry.inject !== 'function') continue
+          if (entry.options && entry.options.priority === -100) continue
+          const moduleName = String(entry.module || '')
+          if (moduleName && !moduleName.includes('dsh-client-ui-workspace')) continue
+          let injected
+          try { injected = entry.inject() } catch (error) { continue }
+          const hooks = injected && injected.hooks
+          const store = hooks && hooks.workspaceActionRequest
+          if (store && typeof store.getSnapshot === 'function'
+            && typeof injected.deleteWorkspace === 'function'
+            && typeof injected.settleWorkspaceAction === 'function') {
+            return {
+              requestStore: store,
+              deleteWorkspace: injected.deleteWorkspace,
+              settleWorkspaceAction: injected.settleWorkspaceAction,
+            }
+          }
+        }
+      } catch (error) { /* the native browser may be unavailable in a custom DSH build */ }
+      return null
+    }
+
+    function NativeWorkspaceDeleteModal({ request, workspaces, actions, t }) {
+      const [deleting, setDeleting] = useState(false)
+      const [committedId, setCommittedId] = useState(null)
+      const [error, setError] = useState(null)
+      const settle = actions.settleWorkspaceAction
+
+      useEffect(() => {
+        if (committedId === null || workspaces.some(workspace => workspace.workspaceId === committedId)) return
+        settle()
+      }, [committedId, workspaces, settle])
+
+      const close = useCallback(() => {
+        if (deleting) return
+        settle()
+      }, [deleting, settle])
+
+      const confirm = useCallback(() => {
+        if (deleting) return
+        setDeleting(true)
+        setCommittedId(null)
+        setError(null)
+        Promise.resolve(actions.deleteWorkspace(request.workspaceId)).then(() => {
+          setCommittedId(request.workspaceId)
+        }).catch(reason => {
+          setDeleting(false)
+          setError(String((reason && reason.message) || reason))
+        })
+      }, [actions, deleting, request.workspaceId])
+
+      const name = request.displayTitle || t('untitledWorkspace')
+      return h(Modal, {
+        title: t('deleteWorkspace'),
+        onClose: close,
+        footer: h(Fragment, null,
+          h(Button, { onClick: close, disabled: deleting }, t('cancel')),
+          h(Button, { variant: 'danger', onClick: confirm, disabled: deleting }, t('delete'))
+        ),
+      },
+        h('p', { className: 'wt-modal-desc' }, String(t('deleteWorkspaceDesc')).replace('{name}', name)),
+        deleting ? h('div', { className: 'wt-hint', role: 'status' }, t('deleteWorkspacePending')) : null,
+        error ? h('div', { className: 'wt-error', role: 'alert' }, String(t('deleteWorkspaceFailed')) + ': ' + error) : null
+      )
+    }
+
     /* ------------------------------------------------------------- main tree */
 
     const EMPTY_WORKSPACES = { items: [], archivedSessionIds: [], pinnedSessionIds: [], phase: 'ready', state: 'ready' }
@@ -1613,6 +1691,20 @@ window.__ModuleLoader__.load({
         if (!target || !contextMenu || typeof contextMenu.getTriggerProps !== 'function') return undefined
         return contextMenu.getTriggerProps(target, handlers, opener)
       }, [contextMenu])
+      const nativeWorkspaceActions = useMemo(() => findNativeWorkspaceActions(appCtx), [appCtx])
+      const [nativeWorkspaceRequest, setNativeWorkspaceRequest] = useState(null)
+      useEffect(() => {
+        if (!nativeWorkspaceActions) return
+        const store = nativeWorkspaceActions.requestStore
+        const sync = () => {
+          const request = store.getSnapshot()
+          setNativeWorkspaceRequest(request && request.action === 'delete' && request.workspaceId ? request : null)
+        }
+        sync()
+        if (typeof store.subscribe !== 'function') return
+        const unsubscribe = store.subscribe(sync)
+        return () => { if (typeof unsubscribe === 'function') unsubscribe() }
+      }, [nativeWorkspaceActions])
 
       const [state, setState] = useState(loadState)
       const [query, setQuery] = useState('')
@@ -1856,6 +1948,15 @@ window.__ModuleLoader__.load({
         else if (modal.type === 'order') modalNode = h(CategoryOrderModal)
         else if (modal.type === 'transfer') modalNode = h(TransferModal)
       }
+      if (!modalNode && nativeWorkspaceRequest && nativeWorkspaceActions) {
+        modalNode = h(NativeWorkspaceDeleteModal, {
+          key: nativeWorkspaceRequest.workspaceId,
+          request: nativeWorkspaceRequest,
+          workspaces,
+          actions: nativeWorkspaceActions,
+          t,
+        })
+      }
 
       const toastNode = toast
         ? h('div', { className: 'wt-toast-host', role: 'status' },
@@ -1988,6 +2089,7 @@ window.__ModuleLoader__.load({
 .wt-textarea { min-height: 90px; resize: vertical; line-height: 1.45; }
 .wt-code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; white-space: pre; }
 .wt-hint { font-size: 12.5px; line-height: 1.55; color: var(--wt-fg3); }
+.wt-modal-desc { margin: 0 0 6px; color: var(--wt-fg2); line-height: 1.55; }
 .wt-order-hint { margin-bottom: 8px; }
 .wt-order-list { display: flex; flex-direction: column; gap: 2px; }
 .wt-order-row { display: flex; align-items: center; gap: 6px; min-height: 34px; padding-right: 2px; border-radius: var(--wt-radius); }
